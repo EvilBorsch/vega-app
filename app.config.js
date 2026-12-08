@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const {version: appVersion} = require('./package.json');
 
 const androidGoogleServicesFile = './google-services.json';
 const iosGoogleServicesFile = './GoogleService-Info.plist';
@@ -26,6 +27,7 @@ module.exports = () => {
   const APP_SCHEME = IS_PLAYSTORE ? 'vegaapp' : 'com.vega';
   const plugins = [
     './plugins/with-custom-native-modules.js',
+    './plugins/with-ios-port.js',
       [
         'expo-camera',
         {
@@ -34,6 +36,7 @@ module.exports = () => {
         },
       ],
     './plugins/android-native-config.js',
+    './plugins/with-display-density.js',
     './plugins/with-saf-copy-module.js',
     './plugins/with-uri-permission-module.js',
     './plugins/with-proguard-rules.js',
@@ -50,6 +53,7 @@ module.exports = () => {
       'react-native-video',
       {
         enableNotificationControls: true,
+        enableBackgroundAudio: true,
         enableAndroidPictureInPicture: true,
         androidExtensions: {
           useExoplayerRtsp: false,
@@ -95,7 +99,8 @@ module.exports = () => {
           extraMavenRepos: [
             '../../node_modules/@notifee/react-native/android/libs',
           ],
-          enableProguardInReleaseBuilds: true,
+          enableMinifyInReleaseBuilds: true,
+          enableShrinkResourcesInReleaseBuilds: true,
           splits: {
             abi: {
               enable: true,
@@ -106,8 +111,6 @@ module.exports = () => {
           },
           buildVariants: {
             release: {
-              minifyEnabled: true,
-              shrinkResources: true,
               splits: {
                 abi: {
                   enable: true,
@@ -119,7 +122,7 @@ module.exports = () => {
             debug: {minifyEnabled: false, debuggable: true},
           },
         },
-        ios: {},
+        ios: {deploymentTarget: '26.0', ...(hasIosGooglePlist ? {useFrameworks: 'static'} : {})},
       },
     ],
 
@@ -146,15 +149,32 @@ module.exports = () => {
   return {
     expo: {
       name: 'Vega',
-      scheme: [APP_SCHEME, 'vega-cast'],
+      scheme: [APP_SCHEME, 'vega-cast', 'vega'],
       displayName: 'Vega',
       jsEngine: 'hermes',
       newArchEnabled: true,
       autolinking: {exclude: ['expo-splash-screen']},
       plugins,
       slug: 'vega',
-      version: '5.3.0-fixes.19',
-      userInterfaceStyle: 'dark',
+      version: process.env.VEGA_NIGHTLY_DATE
+        ? `${appVersion}-nightly.${process.env.VEGA_NIGHTLY_DATE}`
+        : appVersion,
+      runtimeVersion: '5.6.1-native.1',
+      updates: {
+        enabled: true,
+        url: process.env.EXPO_PUBLIC_OTA_URL || 'https://ota.vega-app.in/api/ota/manifest',
+        checkAutomatically: 'NEVER',
+        fallbackToCacheTimeout: 0,
+        codeSigningCertificate: './certs/ota-public.pem',
+        codeSigningMetadata: {
+          keyid: 'vega-ota-main',
+          alg: 'rsa-v1_5-sha256',
+        },
+        requestHeaders: {
+          'expo-channel-name': 'stable',
+        },
+      },
+      userInterfaceStyle: 'automatic',
       experiments: {
         reactCompiler: true,
       },
@@ -163,7 +183,7 @@ module.exports = () => {
           ? {googleServicesFile: androidGoogleServicesFile}
           : {}),
         package: PACKAGE_NAME,
-        versionCode: 229,
+        versionCode: 230,
         permissions: [
           'FOREGROUND_SERVICE',
           'FOREGROUND_SERVICE_DATA_SYNC',
@@ -175,6 +195,7 @@ module.exports = () => {
           'WRITE_SETTINGS',
           'WAKE_LOCK',
           'POST_NOTIFICATIONS',
+          ...(!IS_PLAYSTORE ? ['REQUEST_IGNORE_BATTERY_OPTIMIZATIONS'] : []),
         ],
         blockedPermissions: [
           // Casting uses WebRTC data channels, not microphone capture.
@@ -204,6 +225,10 @@ module.exports = () => {
         supportsPictureInPicture: true,
       },
       ios: {
+        bundleIdentifier: process.env.IOS_BUNDLE_IDENTIFIER || 'org.vega.ios',
+        buildNumber: process.env.IOS_BUILD_NUMBER || '1',
+        supportsTablet: true,
+        icon: './assets/ios/icon.png',
         ...(!IS_PLAYSTORE && hasIosGooglePlist
           ? {googleServicesFile: iosGoogleServicesFile}
           : {}),
@@ -219,13 +244,19 @@ module.exports = () => {
           process.env.VEGA_CAST_ICE_SERVERS || '[]',
         ),
         eas: {
-          projectId: '40d98354-d3c8-4616-ab2e-70d9c297091f',
+          projectId:
+            process.env.EAS_PROJECT_ID ||
+            '40d98354-d3c8-4616-ab2e-70d9c297091f',
         },
         hasFirebase: HAS_FIREBASE,
         isPlayStore: IS_PLAYSTORE,
+        startupNoticeBuild: IS_PLAYSTORE
+          ? 'playstore'
+          : process.env.GITHUB_ACTIONS === 'true' ? 'github' : 'standalone',
         isTV: IS_TV,
         tmdbApiKey,
         proxyApiUrl,
+        buildCommitSha: process.env.GITHUB_SHA || '',
       },
     },
   };

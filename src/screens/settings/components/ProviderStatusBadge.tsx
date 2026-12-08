@@ -2,6 +2,7 @@ import {MaterialCommunityIcons} from '@expo/vector-icons';
 import React from 'react';
 import {ActivityIndicator, Text, View} from 'react-native';
 import {useM3Colors} from '../../../theme/M3PaletteContext';
+import {TVFocusable} from '../../../components/tv';
 
 export type ProviderTestStatus = 'untested' | 'testing' | 'working' | 'failed';
 
@@ -116,10 +117,67 @@ export const MetadataChip = ({
           fontSize: 12,
           textTransform: 'capitalize',
           color: colors.onSurfaceVariant,
+          flexShrink: 1,
         }}
         numberOfLines={1}>
         {label}
       </Text>
     </View>
+  );
+};
+
+/**
+ * Full-width strip under the card header for an installed provider its author
+ * disabled in the manifest. It sits outside the header so the name, chips and
+ * test status keep the same layout as every other card.
+ */
+export const DeprecatedProviderChip = ({
+  itemKey,
+  onPress,
+}: {
+  itemKey: string;
+  onPress: () => void;
+}) => {
+  const colors = useM3Colors();
+  return (
+    <TVFocusable
+      testID={`provider-deprecated-${itemKey}`}
+      accessibilityRole="button"
+      accessibilityLabel="Provider removed by its author. Tap for details."
+      onPress={onPress}
+      borderRadius={12}
+      focusScale={1.02}
+      style={{
+        marginHorizontal: 16,
+        marginBottom: 12,
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 12,
+        paddingVertical: 8,
+        backgroundColor: colors.errorContainer,
+        borderRadius: 12,
+      }}>
+      <MaterialCommunityIcons
+        name="information"
+        size={18}
+        color={colors.onErrorContainer}
+      />
+      <Text
+        style={{
+          flex: 1,
+          marginLeft: 8,
+          fontSize: 13,
+          fontWeight: '600',
+          color: colors.onErrorContainer,
+        }}
+        numberOfLines={1}>
+        Deprecated · removed by its author
+      </Text>
+      <MaterialCommunityIcons
+        name="chevron-right"
+        size={18}
+        color={colors.onErrorContainer}
+      />
+    </TVFocusable>
   );
 };

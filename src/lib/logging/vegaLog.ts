@@ -79,9 +79,26 @@ const flushRepeats = () => {
   }
 };
 
+const redactSensitiveLogText = (text: string): string =>
+  text
+    .replace(/https?:\/\/[^\s"'<>]+/gi, value => {
+      try {
+        return `${new URL(value).origin}/[redacted]`;
+      } catch {
+        return '[redacted URL]';
+      }
+    })
+    .replace(
+      /("(?:authorization|cookie|set-cookie|token|password)"\s*:\s*")[^"]*/gi,
+      '$1[redacted]',
+    );
+
 const record = (level: number, args: unknown[]) => {
   if (!VegaLog) return;
   let message = args.map(formatArg).join(' ');
+  if (Platform?.OS === 'ios') {
+    message = redactSensitiveLogText(message);
+  }
   if (NOISE.some(text => message.includes(text))) return;
   if (message === lastMessage && level === lastLevel) {
     repeats++;
@@ -132,8 +149,14 @@ export const shareLogs = async (extraHeader?: string): Promise<void> => {
 };
 
 export const clearLogs = async (): Promise<void> => {
+  if (!VegaLog) throw new Error('Logs are unavailable on this device');
+  if (flushTimer) clearTimeout(flushTimer);
+  flushTimer = null;
   pending = [];
-  await VegaLog?.clear();
+  lastMessage = '';
+  lastLevel = 0;
+  repeats = 0;
+  await VegaLog.clear();
 };
 
 /**
@@ -142,7 +165,7 @@ export const clearLogs = async (): Promise<void> => {
  * detailed logging is on.
  */
 export const installVegaLog = (isDev: boolean): void => {
-  if (installed || Platform.OS !== 'android') return;
+  if (installed || (Platform?.OS !== 'android' && Platform?.OS !== 'ios')) return;
   installed = true;
   applyDetailed(isDetailedLoggingEnabled());
 

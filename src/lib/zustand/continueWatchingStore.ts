@@ -3,7 +3,13 @@ import {createJSONStorage, persist} from 'zustand/middleware';
 import type {EpisodeLink} from '../providers/types';
 import {getEpisodeIdentity} from '../utils/episodeIdentity';
 import {createZustandStorage} from '../storage/StorageService';
-import {getUpNextItem} from '../player/upNext';
+import {shouldExcludeAdultHistory} from '../providers/adultProvider';
+import useFollowedShowsStore from './followedShowsStore';
+import {
+  getContinueWatchingAfterMark,
+  getUpNextItem,
+  type ManualWatchContext,
+} from '../player/upNext';
 
 export interface ContinueWatchingItem {
   id: string;
@@ -25,6 +31,7 @@ export interface ContinueWatchingItem {
 interface ContinueWatchingState {
   items: ContinueWatchingItem[];
   upsertItem: (item: ContinueWatchingItem) => void;
+  recordLivePlayback: (id: string, episode: EpisodeLink) => void;
   updateProgress: (
     id: string,
     position: number,
@@ -44,6 +51,12 @@ interface ContinueWatchingState {
     next?: EpisodeLink,
     nextProgress?: {position: number; duration: number},
   ) => boolean;
+  /**
+   * Updates (or creates for an in-progress series) the Continue Watching entry
+   * when episodes are manually marked watched or unwatched. Returns true when
+   * the store changed.
+   */
+  markEpisodesWatched: (context: ManualWatchContext) => boolean;
   removeItem: (id: string) => void;
 }
 
@@ -52,7 +65,7 @@ const useContinueWatchingStore = create<ContinueWatchingState>()(
     (set, get) => ({
       items: [],
       upsertItem: item =>
-        set(state => ({
+        set(state => shouldExcludeAdultHistory(item.providerValue) ? state : ({
           // Trim only the other items. A new show starts with updatedAt 0 and
           // would be cut right away if the list is already full.
           items: [
@@ -63,6 +76,18 @@ const useContinueWatchingStore = create<ContinueWatchingState>()(
               .slice(0, 29),
           ].sort((a, b) => b.updatedAt - a.updatedAt),
         })),
+      recordLivePlayback: (id, episode) => set(state => {
+        const item = state.items.find(entry => entry.id === id &&
+          getEpisodeIdentity(entry.episode) === getEpisodeIdentity(episode));
+        if (!item) return state;
+        const now = Date.now();
+        // Keep recency without persisting a moving DVR window as resume progress.
+        if (state.items[0] === item && item.position === 0 && item.duration === 0 && item.updatedAt > 0 &&
+            now >= item.updatedAt && now - item.updatedAt < 5000) return state;
+        return {items: state.items.map(entry => entry === item
+          ? {...entry, position: 0, duration: 0, updatedAt: now} : entry)
+          .sort((a, b) => b.updatedAt - a.updatedAt)};
+      }),
       updateProgress: (id, position, duration, episode) =>
         set(state => ({
           items: state.items
@@ -94,8 +119,42 @@ const useContinueWatchingStore = create<ContinueWatchingState>()(
         }));
         return true;
       },
-      removeItem: id =>
-        set(state => ({items: state.items.filter(item => item.id !== id)})),
+      markEpisodesWatched: context => {
+        if (shouldExcludeAdultHistory(context.providerValue)) {
+          return false;
+        }
+        const existing = get().items.find(
+          item =>
+            item.id === context.id ||
+            (item.infoUrl === context.infoUrl &&
+              item.providerValue === context.providerValue),
+        );
+        const updated = getContinueWatchingAfterMark(existing, context);
+        if (!updated || updated === existing) {
+          return false;
+        }
+        set(state => ({
+          items: [
+            updated,
+            ...state.items
+              .filter(
+                item => item.id !== existing?.id && item.id !== updated.id,
+              )
+              .sort((a, b) => b.updatedAt - a.updatedAt)
+              .slice(0, 29),
+          ].sort((a, b) => b.updatedAt - a.updatedAt),
+        }));
+        return true;
+      },
+      removeItem: id => {
+        const removed = get().items.find(item => item.id === id);
+        if (!removed) return;
+
+        set(state => ({items: state.items.filter(item => item.id !== id)}));
+        useFollowedShowsStore.getState().unfollowRemovedShows('continueWatching', [
+          {provider: removed.providerValue, link: removed.infoUrl},
+        ]);
+      },
     }),
     {
       name: 'continue-watching-storage',

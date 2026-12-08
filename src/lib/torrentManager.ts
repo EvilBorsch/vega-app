@@ -1,6 +1,6 @@
 import {NativeModules, Platform} from 'react-native';
 
-const {TorrentModule} = NativeModules;
+const {TorrentModule} = NativeModules ?? {};
 
 export interface TorrentFile {
   index: number;
@@ -80,7 +80,7 @@ class TorrentManager {
 
   async init(): Promise<void> {
     if (Platform.OS !== 'android') {
-      throw new Error('Torrent streaming is only supported on Android');
+      throw new Error(Platform.OS === 'ios' ? 'Torrent streaming and downloads are not implemented in this iOS port. Choose an HTTP or HLS server.' : 'Torrent streaming is only supported on Android');
     }
     if (this.isInitialized) {
       return;
@@ -217,6 +217,17 @@ class TorrentManager {
   async deleteTorrent(infoHash: string, deleteFiles = true): Promise<void> {
     await this.init();
     await TorrentModule.deleteTorrent(infoHash, deleteFiles);
+  }
+
+  async clearStreamCache(): Promise<boolean> {
+    if (Platform?.OS !== 'android' || !TorrentModule?.clearStreamCache) {
+      return false;
+    }
+    try {
+      return Boolean(await TorrentModule.clearStreamCache());
+    } catch {
+      return false;
+    }
   }
 }
 

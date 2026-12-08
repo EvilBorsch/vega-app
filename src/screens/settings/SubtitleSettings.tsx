@@ -1,7 +1,7 @@
+import {SettingsSearchScrollView} from '../../components/ui/SettingsSearchTarget';
 import {useFocusEffect} from '@react-navigation/native';
 import {
   View,
-  ScrollView,
   Modal,
   Pressable,
   BackHandler,
@@ -14,6 +14,7 @@ import {settingsStorage} from '../../lib/storage';
 import SettingsRow from '../../components/ui/SettingsRow';
 import SettingsSliderRow from '../../components/ui/SettingsSliderRow';
 import SettingsSection from '../../components/ui/SettingsSection';
+import {useSettingsTopBlur} from '../../components/ui/SettingsTopBlur';
 import AppText from '../../components/ui/Text';
 import {useM3Colors} from '../../theme/M3PaletteContext';
 import {TVFocusable, TVFocusGuide} from '../../components/tv';
@@ -78,6 +79,7 @@ const EDGE_COLOR_OPTIONS = [
 
 const SubtitlePreference = ({navigation}: any) => {
   const colors = useM3Colors();
+  const {topInset, onScroll: handleTopBlurScroll, blurElement} = useSettingsTopBlur();
 
   const [fontSize, setFontSize] = useState(
     settingsStorage.getSubtitleFontSize(),
@@ -250,12 +252,18 @@ const SubtitlePreference = ({navigation}: any) => {
       trapFocusRight={true}
       trapFocusDown={true}
       style={{flex: 1}}>
-      <ScrollView
+      <SettingsSearchScrollView
+        searchFallback={edgeType === 'none' ? {
+          'Outline & shadow color': 'Edge & shadow effect',
+          'Outline & shadow size': 'Edge & shadow effect',
+        } : undefined}
         focusable={false}
         accessible={false}
         className="h-full w-full bg-m3-background"
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={{paddingBottom: 40, paddingTop: 20}}>
+        onScroll={handleTopBlurScroll}
+        scrollEventThrottle={16}
+        contentContainerStyle={{paddingBottom: 40, paddingTop: 20 + topInset}}>
         <View className="px-5">
           <View
             style={{
@@ -475,7 +483,7 @@ const SubtitlePreference = ({navigation}: any) => {
                       borderRadius: 12,
                       backgroundColor: textColor,
                       borderWidth: 1.5,
-                      borderColor: 'rgba(255,255,255,0.3)',
+                      borderColor: colors.outlineVariant,
                     }}
                   />
                   <MaterialCommunityIcons
@@ -508,7 +516,7 @@ const SubtitlePreference = ({navigation}: any) => {
                           borderRadius: 12,
                           backgroundColor: edgeColor,
                           borderWidth: 1.5,
-                          borderColor: 'rgba(255,255,255,0.3)',
+                          borderColor: colors.outlineVariant,
                         }}
                       />
                       <MaterialCommunityIcons
@@ -727,7 +735,7 @@ const SubtitlePreference = ({navigation}: any) => {
                             borderRadius: 11,
                             backgroundColor: opt.color,
                             borderWidth: 1.5,
-                            borderColor: 'rgba(255,255,255,0.4)',
+                            borderColor: colors.outlineVariant,
                           }}
                         />
                         <AppText
@@ -809,7 +817,7 @@ const SubtitlePreference = ({navigation}: any) => {
                           {opt.name}
                         </AppText>
                         <AppText
-                          className="mt-0.5 text-xs text-white/50"
+                          className="mt-0.5 text-xs"
                           style={{
                             color: selected
                               ? colors.onSecondaryContainer
@@ -884,7 +892,7 @@ const SubtitlePreference = ({navigation}: any) => {
                             borderRadius: 11,
                             backgroundColor: opt.color,
                             borderWidth: 1.5,
-                            borderColor: 'rgba(255,255,255,0.4)',
+                            borderColor: colors.outlineVariant,
                           }}
                         />
                         <AppText
@@ -911,7 +919,8 @@ const SubtitlePreference = ({navigation}: any) => {
             </TVFocusGuide>
           </Pressable>
         </Modal>
-      </ScrollView>
+      </SettingsSearchScrollView>
+      {blurElement}
     </TVFocusGuide>
   );
 };

@@ -89,7 +89,7 @@ const MaterialDialogSurface = ({
                 overflow: 'hidden',
                 padding: 24,
                 borderWidth: 1,
-                borderColor: 'rgba(255, 255, 255, 0.12)',
+                borderColor: colors.outlineVariant,
                 zIndex: 10,
               },
               style,

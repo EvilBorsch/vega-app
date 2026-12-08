@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   View,
+  Button,
   Text,
   ScrollView,
   Dimensions,
@@ -11,13 +12,14 @@ import TVTouchable from './tv/TVTouchable';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Application from 'expo-application';
 import * as Updates from 'expo-updates';
-import Constants from 'expo-constants';
+import {getEmbeddedAppExtra} from '../lib/appBuildConfig';
 import {showAppDialog} from '../lib/zustand/appDialogStore';
 import {getCrashlytics, isFirebaseNativeReady} from '../lib/utils/firebaseSafe';
-import BootSplash from 'react-native-bootsplash';
+import {hideBootSplash} from '../lib/utils/bootSplash';
 
 interface GlobalErrorBoundaryProps {
   children: React.ReactNode;
+  startup?: boolean;
 }
 
 interface GlobalErrorBoundaryState {
@@ -46,11 +48,12 @@ export default class GlobalErrorBoundary extends React.Component<
   ): Partial<GlobalErrorBoundaryState> {
     return {
       hasError: true,
-      error,
+      error: error instanceof Error ? error : new Error(String(error)),
     };
   }
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
+    error = this.state.error ?? error;
     console.error(' Global Error Boundary caught an error:', error);
     console.error('Error Info:', errorInfo);
 
@@ -58,7 +61,7 @@ export default class GlobalErrorBoundary extends React.Component<
       errorInfo,
     });
 
-    BootSplash.hide().catch(() => {});
+    hideBootSplash().catch(() => {});
 
     // Log error details for debugging
     this.logErrorDetails(error, errorInfo);
@@ -66,7 +69,7 @@ export default class GlobalErrorBoundary extends React.Component<
     // Report to Crashlytics
     try {
       const hasFirebase =
-        Boolean(Constants?.expoConfig?.extra?.hasFirebase) &&
+        Boolean(getEmbeddedAppExtra().hasFirebase) &&
         isFirebaseNativeReady();
       if (hasFirebase) {
         const crashlytics = getCrashlytics();
@@ -160,6 +163,17 @@ ${errorInfo?.componentStack || 'Not available'}
 
   render() {
     if (this.state.hasError && this.state.error) {
+      if (this.props.startup) {
+        // The app's theme, navigation and dialog host may have failed to mount.
+        return (
+          <View style={{flex: 1, justifyContent: 'center', padding: 24, backgroundColor: '#121212'}}>
+            <Text style={{color: 'white', fontSize: 20, marginBottom: 16}}>
+              Vega couldn’t open this time.
+            </Text>
+            <Button title="Try again" onPress={this.resetError} />
+          </View>
+        );
+      }
       return (
         <ErrorFallbackUI
           error={this.state.error}

@@ -1,6 +1,7 @@
 import * as Crypto from 'expo-crypto';
 import Constants from 'expo-constants';
 import {DeviceEventEmitter} from 'react-native';
+import {getEmbeddedAppExtra} from '../appBuildConfig';
 import {mainStorage} from '../storage/StorageService';
 import {getCookieHeader} from '../services/cookieManager';
 import {remoteDeliveryService} from './remoteDeliveryService';
@@ -80,7 +81,7 @@ class VegaCastService {
   stopDiscovery(){if(this.discoveryTimer)clearInterval(this.discoveryTimer);this.discoveryTimer=undefined;this.discoverySubscription?.remove();this.discoverySubscription=undefined;this.discoveryAbort?.abort();this.searching=false;this.publish();}
   async refreshDiscovery(){
     if(this.searching)return;
-    const configured=String(Constants.expoConfig?.extra?.vegaCastServiceUrl||'').trim();
+    const configured=String(getEmbeddedAppExtra().vegaCastServiceUrl||'').trim();
     // Older builds embedded the previous website as their default. Keep saved
     // services and explicit custom endpoints, but discover on the current site.
     const primary=!configured||['https://vega.8man.in/vega-cast/v1','https://vega-app.in/vega-cast/v1'].includes(configured)?DEFAULT_SERVICE_URL:configured;
@@ -187,7 +188,7 @@ class VegaCastService {
       const media=this.media;
       if(media&&media.id===message.mediaId&&message.delivery==='phone-proxy'){
         this.media={...media,delivery:'phone-proxy',attempt:1};
-        void remoteDeliveryService.startForegroundService({title:media.title,subtitle:'Vega Cast Ã‚Â· phone-assisted playback',isPlaying:true}).catch(()=>{});
+        void remoteDeliveryService.startForegroundService({title:media.title,subtitle:'Vega Cast · phone-assisted playback',isPlaying:true}).catch(()=>{});
       }
       return;
     }
@@ -314,7 +315,7 @@ class VegaCastService {
         subtitles.push({...track,type:track.type||/\.(srt|vtt|ass|ssa|ttml)(?:[?#]|$)/i.exec(track.uri)?.[1],uri:subtitle.streamUrl});
       }
       if(generation!==this.generation)throw new Error('Source changed while preparing proxy');
-      await remoteDeliveryService.startForegroundService({title:media.title,subtitle:'Vega Cast Ã‚Â· proxy ready',isPlaying:false});
+      await remoteDeliveryService.startForegroundService({title:media.title,subtitle:'Vega Cast · proxy ready',isPlaying:false});
       if(generation!==this.generation)throw new Error('Source changed while preparing proxy');
       return{source:{url:prepared.streamUrl,format:media.source.format},subtitles};
     }catch(error){for(const key of owned){this.sessions.delete(key);await remoteDeliveryService.cleanupSession(key).catch(()=>{});}if(!this.sessions.size)await remoteDeliveryService.stopForegroundService().catch(()=>{});throw error;}
@@ -323,7 +324,8 @@ class VegaCastService {
     if(!this.capabilities.securePhoneDelivery||!media.proxy)return;
     // Metro loads the native module only when a receiver supports this path.
     const {SecureCastDelivery}=require('./secureCastDelivery') as typeof import('./secureCastDelivery');
-    const iceServers=Array.isArray(Constants.expoConfig?.extra?.vegaCastIceServers)?Constants.expoConfig!.extra!.vegaCastIceServers:[];
+    const extraIceServers=getEmbeddedAppExtra().vegaCastIceServers;
+    const iceServers=Array.isArray(extraIceServers)?extraIceServers:[];
     const current=this.current;if(!current)throw new Error('Receiver disconnected');
     const delivery=new SecureCastDelivery(message=>this.request(current.serviceUrl,{op:'send',auth:{kind:'controller',receiverId:current.receiverId,controllerId:current.controllerId,token:current.token},message}),media.id,[media.proxy.source.url,...(media.proxy.subtitles||[]).map(track=>track.uri)],iceServers);
     delivery.onControl=message=>{if(this.current===current&&this.secureDeliveries.get(media.id)===delivery)this.receive(message);};
@@ -358,7 +360,7 @@ class VegaCastService {
         subtitles.push({...track,type:track.type||/\.(srt|vtt|ass|ssa|ttml)(?:[?#]|$)/i.exec(track.uri)?.[1],uri:sub.streamUrl});
       }
       if(generation!==this.generation)return;
-      await remoteDeliveryService.startForegroundService({title:media.title,subtitle:'Vega Cast Ã‚Â· phone-assisted playback',isPlaying:true});
+      await remoteDeliveryService.startForegroundService({title:media.title,subtitle:'Vega Cast · phone-assisted playback',isPlaying:true});
       const replacement:CastMedia={...media,source:{url:prepared.streamUrl,format:mode==='ffmpeg'?'mp4':media.source.format},subtitles,delivery:'phone-proxy',attempt:1,processing:mode==='ffmpeg'?'remuxed':'original'};
       replacement.proxy={source:replacement.source,subtitles};
       await this.prepareSecureDelivery(replacement);

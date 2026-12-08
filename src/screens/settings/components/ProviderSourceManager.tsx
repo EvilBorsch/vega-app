@@ -4,8 +4,13 @@ import {View} from 'react-native';
 import {MaterialCommunityIcons, MaterialIcons} from '@expo/vector-icons';
 import {
   extensionStorage,
+  ProviderExtension,
   ProviderSource,
 } from '../../../lib/storage/extensionStorage';
+import {
+  deleteLocalProviderBundle,
+  pickAndImportLocalProviderFile,
+} from '../../../lib/services/localProviderBundle';
 import {createProviderSource} from '../../../lib/utils/helpers';
 import {
   normalizeSourceToken,
@@ -30,7 +35,14 @@ const INVALID_SOURCE_MESSAGE =
 type Props = {
   primary: string;
   visible: boolean;
-  onSourceChanged: (source: ProviderSource | undefined) => void | Promise<void>;
+  onSourceChanged: (
+    source: ProviderSource | undefined,
+    options?: {
+      skipRefresh?: boolean;
+      clearedProviderValues?: string[];
+      autoInstalledProvider?: ProviderExtension;
+    },
+  ) => void | Promise<void>;
   // Source URL from the add source intent. Opens the add dialog prefilled.
   pendingSource?: string;
   pendingSourceRequestId?: number;
@@ -48,7 +60,7 @@ const ProviderSourceManager = ({
   const [showAddDialog, setShowAddDialog] = useState(false);
   const [showSourcePicker, setShowSourcePicker] = useState(false);
   const [invalidSourceMessage, setInvalidSourceMessage] = useState<string>();
-  const [sourceToRemove, setSourceToRemove] = useState<string>();
+  const [importingFile, setImportingFile] = useState(false);
   const [prefillValue, setPrefillValue] = useState<string>();
   const [prefillToken, setPrefillToken] = useState<string>();
 
@@ -59,10 +71,7 @@ const ProviderSourceManager = ({
   const reloadSources = () => {
     const nextSources = extensionStorage.getProviderSources();
     setSources(nextSources);
-    if (nextSources.length === 0) {
-      setShowSourcePicker(false);
-      setShowAddDialog(true);
-    }
+    if (nextSources.length === 0) setShowSourcePicker(false);
   };
 
   useEffect(() => {
@@ -140,23 +149,55 @@ const ProviderSourceManager = ({
     }
   };
 
-  const confirmRemoveSource = async () => {
-    if (!sourceToRemove) {
+  const handleImportFile = async () => {
+    if (importingFile) {
       return;
     }
+    setImportingFile(true);
+    try {
+      const result = await pickAndImportLocalProviderFile();
+      if (!result) {
+        return;
+      }
 
-    const targetAuthor = sourceToRemove;
-    setSourceToRemove(undefined);
+      closeAddDialog();
+      reloadSources();
+      await onSourceChanged(result.source, {
+        skipRefresh: result.providers.length > 0,
+        clearedProviderValues: result.providers.map(p => p.value),
+        autoInstalledProvider: result.autoInstalledProvider,
+      });
+    } catch (error) {
+      setInvalidSourceMessage(
+        error instanceof Error
+          ? error.message
+          : 'Failed to import provider JSON file.',
+      );
+    } finally {
+      setImportingFile(false);
+    }
+  };
+
+  const confirmRemoveSource = async (targetAuthor: string) => {
 
     const installed = extensionStorage.getInstalledProviders();
+    const removedInstalled = installed.filter(
+      item => item.source?.author === targetAuthor,
+    );
+    for (const item of removedInstalled) {
+      extensionStorage.removeProviderModules(item.value, targetAuthor);
+    }
     const remainingInstalled = installed.filter(
       item => item.source?.author !== targetAuthor,
     );
     extensionStorage.setInstalledProviders(remainingInstalled);
 
     extensionStorage.removeProviderSource(targetAuthor);
+    await deleteLocalProviderBundle(targetAuthor);
     reloadSources();
-    await onSourceChanged(extensionStorage.getProviderSource());
+    await onSourceChanged(extensionStorage.getProviderSource(), {
+      clearedProviderValues: removedInstalled.map(item => item.value),
+    });
   };
 
   if (!visible) {
@@ -177,7 +218,7 @@ const ProviderSourceManager = ({
           <TVFocusable
             accessibilityRole="button"
             accessibilityLabel="Select provider source"
-            onPress={() => setShowSourcePicker(true)}
+            onPress={() => sources.length ? setShowSourcePicker(true) : setShowAddDialog(true)}
             borderRadius={20}
             focusScale={1.03}
             style={{
@@ -193,7 +234,7 @@ const ProviderSourceManager = ({
             <View
               className="h-10 w-10 items-center justify-center"
               style={{
-                backgroundColor: '#171717',
+                backgroundColor: colors.secondaryContainer,
                 borderColor: colors.outlineVariant,
                 borderRadius: 15,
                 borderWidth: 1,
@@ -201,7 +242,7 @@ const ProviderSourceManager = ({
               <MaterialCommunityIcons
                 name="source-repository"
                 size={20}
-                color={colors.primary}
+                color={colors.onSecondaryContainer}
               />
             </View>
             <View className="ml-3 flex-1">
@@ -241,31 +282,32 @@ const ProviderSourceManager = ({
             width: 64,
             alignItems: 'center',
             justifyContent: 'center',
-            backgroundColor: '#171717',
-            // TV keeps a faint resting outline; focus adds its own border.
+            backgroundColor: colors.surfaceContainerHigh,
             borderColor: colors.outlineVariant,
             borderRadius: 20,
-            borderWidth: isTV ? 1 : 0,
+            borderWidth: 1,
           }}>
           <MaterialCommunityIcons name="plus" size={28} color={primary} />
         </TVFocusable>
       </View>
 
-      <SourcePickerModal
-        visible={showSourcePicker}
+      {showSourcePicker && <SourcePickerModal
+        visible
         sources={sources}
         defaultSource={defaultSource}
         onDismiss={() => setShowSourcePicker(false)}
         onSelectSource={handleSelectSource}
-        onRequestRemoveSource={author => setSourceToRemove(author)}
-      />
+        onRemoveSource={confirmRemoveSource}
+      />}
 
       {showAddDialog && <AddSourceModal
         visible
         initialValue={prefillValue}
         initialToken={prefillToken}
+        importingFile={importingFile}
         onClose={closeAddDialog}
         onAdd={handleConfirmAdd}
+        onImportFile={handleImportFile}
       />}
 
       <AppDialog
@@ -277,22 +319,6 @@ const ProviderSourceManager = ({
         onDismiss={() => setInvalidSourceMessage(undefined)}
       />
 
-      <AppDialog
-        visible={Boolean(sourceToRemove)}
-        title="Remove source?"
-        message={`Remove ${sourceToRemove || 'this source'} from provider sources? Installed providers from it will also be removed.`}
-        primary={primary}
-        variant="warning"
-        actions={[
-          {label: 'Cancel'},
-          {
-            label: 'Remove',
-            variant: 'destructive',
-            onPress: confirmRemoveSource,
-          },
-        ]}
-        onDismiss={() => setSourceToRemove(undefined)}
-      />
     </View>
   );
 };

@@ -21,7 +21,7 @@ export {
   PLAYBACK_SPEED_STEP,
   PLAYER_RESIZE_MODES,
 } from './SettingsStorage';
-export type {SettingsKeys, PlayerResizeMode} from './SettingsStorage';
+export type {SettingsKeys, PlayerResizeMode, ThemeMode} from './SettingsStorage';
 
 // Export WatchListStorage
 export {
@@ -55,3 +55,26 @@ export type {
   ProviderExtension,
   ProviderModule,
 } from './extensionStorage';
+
+// Export WatchProgressStorage
+export {
+  WatchProgressStorage,
+  watchProgressStorage,
+  migrateWatchProgressFromCacheStorage,
+} from './WatchProgressStorage';
+export type {WatchProgress} from './WatchProgressStorage';
+
+// Export FollowedShowsStorage
+export {
+  FollowedShowsStorage,
+  followedShowsStorage,
+  FollowedShowsKeys,
+  EPISODE_UPDATE_INTERVAL_OPTIONS,
+  getEpisodeUpdateIntervalHours,
+  getEpisodeUpdateIntervalLabel,
+  createFollowedShowId,
+} from './FollowedShowsStorage';
+export type {
+  FollowedShow,
+  EpisodeUpdateInterval,
+} from './FollowedShowsStorage';

@@ -48,13 +48,17 @@ describe('settings defaults', () => {
     expect(settingsStorage.isTelemetryOptIn()).toBe(true);
     expect(settingsStorage.isDohEnabled()).toBe(true);
     expect(settingsStorage.showTabBarLabels()).toBe(true);
+    expect(settingsStorage.isGlassTabBarEnabled()).toBe(true);
+    expect(settingsStorage.hideGlassTabBarInSubpages()).toBe(true);
     expect(settingsStorage.showPlayerEpisodeSidebar()).toBe(true);
     expect(settingsStorage.isAutoPlayNextEpisodeEnabled()).toBe(true);
   });
 
   it('keeps intentional default-off preferences disabled', () => {
+    expect(settingsStorage.hideAdultProviders()).toBe(false);
     expect(settingsStorage.hideDownloadsTab()).toBe(false);
-    expect(settingsStorage.isAutoDownloadEnabled()).toBe(false);
+    expect(settingsStorage.showHeroLibraryButton()).toBe(false);
+    expect(settingsStorage.isAutoDownloadEnabled()).toBe(true); // Auto update defaults to on.
     expect(settingsStorage.hideSeekButtons()).toBe(false);
     expect(settingsStorage.isEnable2xGestureEnabled()).toBe(false);
     expect(settingsStorage.isSkipInAppWebview()).toBe(false);
@@ -67,6 +71,21 @@ describe('settings defaults', () => {
     expect(settingsStorage.isAutoCheckUpdateEnabled()).toBe(true);
     settingsStorage.setProviderAutoUpdateEnabled(true);
     expect(settingsStorage.isProviderAutoUpdateEnabled()).toBe(true);
+  });
+
+  it('persists the Hero Add to Library preference', () => {
+    settingsStorage.setShowHeroLibraryButton(true);
+    expect(settingsStorage.showHeroLibraryButton()).toBe(true);
+    expect(mockBooleanValues.get(SettingsKeys.SHOW_HERO_LIBRARY_BUTTON)).toBe(true);
+
+    settingsStorage.setShowHeroLibraryButton(false);
+    expect(settingsStorage.showHeroLibraryButton()).toBe(false);
+    expect(mockBooleanValues.get(SettingsKeys.SHOW_HERO_LIBRARY_BUTTON)).toBe(false);
+  });
+
+  it('honors an explicit Material bottom bar choice', () => {
+    settingsStorage.setGlassTabBarEnabled(false);
+    expect(settingsStorage.isGlassTabBarEnabled()).toBe(false);
   });
 
   it('keeps "ask for local file first" strictly opt-in', () => {
@@ -132,17 +151,31 @@ describe('settings defaults', () => {
   });
 
   it('reuses the existing sleep and episode visibility keys while persisting other hidden controls', () => {
-    expect(settingsStorage.getHiddenPlayerControls()).toEqual([]);
-    settingsStorage.setHiddenPlayerControls(['speed', 'sleep', 'episodes']);
+    expect(settingsStorage.getHiddenPlayerControls()).toEqual(['rotate']);
+    settingsStorage.setHiddenPlayerControls(['speed', 'sleep', 'episodes', 'rotate']);
     expect(settingsStorage.showSleepTimer()).toBe(false);
     expect(settingsStorage.showPlayerEpisodeSidebar()).toBe(false);
     expect(mockArrayValues.get(SettingsKeys.HIDDEN_PLAYER_CONTROLS)).toEqual(['speed']);
-    expect(settingsStorage.getHiddenPlayerControls()).toEqual(['speed', 'sleep', 'episodes']);
+    expect(settingsStorage.getHiddenPlayerControls()).toEqual(['speed', 'sleep', 'episodes', 'rotate']);
     settingsStorage.setShowSleepTimer(true);
-    expect(settingsStorage.getHiddenPlayerControls()).toEqual(['speed', 'episodes']);
-    settingsStorage.setHiddenPlayerControls(['audio']);
+    expect(settingsStorage.getHiddenPlayerControls()).toEqual(['speed', 'episodes', 'rotate']);
+    settingsStorage.setHiddenPlayerControls(['audio', 'rotate']);
     expect(settingsStorage.showPlayerEpisodeSidebar()).toBe(true);
+    expect(settingsStorage.getHiddenPlayerControls()).toEqual(['audio', 'rotate']);
+  });
+
+  it('keeps Rotate hidden for older layouts and persists the explicit visibility and auto-rotate settings', () => {
+    mockArrayValues.set(SettingsKeys.HIDDEN_PLAYER_CONTROLS, ['audio']);
+    expect(settingsStorage.getHiddenPlayerControls()).toEqual(['audio', 'rotate']);
+    expect(settingsStorage.isPlayerAutoRotateEnabled()).toBe(false);
+    expect(settingsStorage.getPlayerManualOrientation()).toBe('landscape');
+    settingsStorage.setPlayerManualOrientation('portrait_up');
+    expect(settingsStorage.getPlayerManualOrientation()).toBe('portrait_up');
+
+    settingsStorage.setHiddenPlayerControls(['audio']);
+    settingsStorage.setPlayerAutoRotateEnabled(true);
     expect(settingsStorage.getHiddenPlayerControls()).toEqual(['audio']);
+    expect(settingsStorage.isPlayerAutoRotateEnabled()).toBe(true);
   });
 
   it('defaults ambient lighting off and persists a bounded intensity', () => {
@@ -162,7 +195,7 @@ describe('settings defaults', () => {
 
   it('persists player styling, validates saved values, and defaults corrupt JSON', () => {
     const defaults = settingsStorage.getPlayerControlStyle();
-    expect(defaults).toEqual({labels: 'full', alignment: 'distributed', scale: 1, backgroundOpacity: 0, titleBackground: false, seekbarScale: 1});
+    expect(defaults).toEqual({labels: 'full', rightLabels: 'full', alignment: 'distributed', scale: 1, backgroundOpacity: 0, titleBackground: false, seekbarScale: 1});
     const style = {...defaults, titleBackground: true, labels: 'hidden' as const, alignment: 'right' as const, scale: 1.2, backgroundOpacity: 0.4, seekbarScale: 1.5};
     settingsStorage.setPlayerControlStyle(style);
     expect(settingsStorage.getPlayerControlStyle()).toEqual(style);
@@ -208,6 +241,22 @@ describe('settings defaults', () => {
 
     mockNumberValues.set(SettingsKeys.PLAYBACK_SPEED, Number.NaN);
     expect(settingsStorage.getPlaybackSpeed()).toBe(1);
+  });
+
+  it('persists the hide glass bar on subpages preference', () => {
+    expect(settingsStorage.hideGlassTabBarInSubpages()).toBe(true);
+
+    settingsStorage.setHideGlassTabBarInSubpages(false);
+    expect(settingsStorage.hideGlassTabBarInSubpages()).toBe(false);
+    expect(
+      mockBooleanValues.get(SettingsKeys.HIDE_GLASS_TAB_BAR_IN_SUBPAGES),
+    ).toBe(false);
+
+    settingsStorage.setHideGlassTabBarInSubpages(true);
+    expect(settingsStorage.hideGlassTabBarInSubpages()).toBe(true);
+    expect(
+      mockBooleanValues.get(SettingsKeys.HIDE_GLASS_TAB_BAR_IN_SUBPAGES),
+    ).toBe(true);
   });
 
   it('persists the Downloads tab preference', () => {

@@ -1,6 +1,6 @@
 import {isRemotePlaybackCanceled} from '../../lib/remote/remotePlaybackErrors';
 import React, {useEffect, useState} from 'react';
-import {ActivityIndicator, Alert, Clipboard, View} from 'react-native';
+import {ActivityIndicator, Alert, Clipboard, View, NativeModules, Platform} from 'react-native';
 import AppDialog from '../AppDialog';
 import GoogleCast, {useCastDevice, useDevices} from 'react-native-google-cast';
 import {useRemoteStore} from '../../lib/remote/remoteStore';
@@ -100,7 +100,9 @@ export const DevicePickerModal: React.FC<DevicePickerModalProps> = ({
   if (isTV) return null;
 
   const isCastConnected = (deviceId: string) =>
-    castDevice?.deviceId === deviceId && connectedDevice?.type !== 'dlna';
+    castDevice?.deviceId === deviceId &&
+    connectedDevice?.type !== 'dlna' &&
+    connectedDevice?.type !== 'vega-cast';
 
   const handleSelectCast = (deviceId: string) => {
     if (isCastConnected(deviceId)) {
@@ -158,6 +160,7 @@ export const DevicePickerModal: React.FC<DevicePickerModalProps> = ({
         )
       }>
       <View>
+      {Platform.OS === 'ios' && <RemoteSheetOption icon="cast" title="AirPlay" supportingText="Choose an Apple TV or AirPlay receiver" onPress={() => {onClose(); setTimeout(() => NativeModules.VegaIOS.showAirPlay(), 350);}} />}
       {!!connectedDevice && (
         <View style={{alignItems: 'flex-start', paddingBottom: 8, paddingHorizontal: 16}}>
           <Button
@@ -210,6 +213,7 @@ export const DevicePickerModal: React.FC<DevicePickerModalProps> = ({
         ))
       )}
 
+      {Platform.OS === 'ios' ? <RemoteSheetEmpty text="DLNA and local stream remuxing are not implemented in this iOS port. Use AirPlay or a compatible direct Google Cast stream." /> : <>
       <RemoteSheetSectionLabel text="DLNA" />
       {availableDlnaDevices.length === 0 ? (
         <RemoteSheetEmpty
@@ -232,6 +236,7 @@ export const DevicePickerModal: React.FC<DevicePickerModalProps> = ({
         ))
       )}
 
+      </>}
       </View>
       {visible&&scannerOpen&&<VegaCastScanner onClose={()=>setScannerOpen(false)} onScan={invitation=>{setScannerOpen(false);void handlePair(invitation);}}/>}
       <AppDialog

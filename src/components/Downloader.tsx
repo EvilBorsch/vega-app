@@ -1,5 +1,8 @@
+import {openExternalApp as launchDownloadApp, usesExternalApp} from '../lib/externalApps';
 import React, { useEffect, useState } from 'react';
-import { View, TouchableOpacity, ToastAndroid, Pressable, UIManager, findNodeHandle } from 'react-native';
+import {Platform, View, TouchableOpacity, Pressable, UIManager, findNodeHandle} from 'react-native';
+import {Toast} from '../platform/feedback';
+import {isTorrentStream} from '../lib/torrentStream';
 import { ifExists } from '../lib/file/ifExists';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import Octicons from '@expo/vector-icons/Octicons';
@@ -7,7 +10,6 @@ import { Stream, SkipInterval } from '../lib/providers/types';
 import Svg, { Circle, Path } from 'react-native-svg';
 import ReactNativeHapticFeedback from 'react-native-haptic-feedback';
 import useContentStore from '../lib/zustand/contentStore';
-import * as IntentLauncher from 'expo-intent-launcher';
 import { cancelDownload } from '../lib/downloadManager';
 import { downloadManager } from '../lib/downloader';
 import DownloadBottomSheet from './DownloadBottomSheet';
@@ -26,19 +28,25 @@ import {
   createDownloadDirectoryName,
   createDownloadSeasonDirectoryName,
   createSubtitleFileName,
-  isSubtitleDownloadItem,
 } from '../lib/downloadId';
+import {
+  findEpisodeDownload,
+  findEpisodeSubtitleDownloads,
+  resolveEpisodeDownloadId,
+} from '../lib/downloadLibrary';
 import useDownloadsStore, {
   CURRENT_DOWNLOAD_STATUSES,
 } from '../lib/zustand/downloadsStore';
 import {useShallow} from 'zustand/react/shallow';
 import {
+  DownloadLocationConfig,
+  RESTRICTED_DOWNLOAD_LOCATION_MESSAGE,
   selectDownloadLocation,
+  UNREADABLE_DOWNLOAD_LOCATION_MESSAGE,
   validateDownloadLocationAccess,
 } from '../lib/downloadLocation';
 import DownloadLocationDialog from './DownloadLocationDialog';
 import { useM3Colors } from '../theme/M3PaletteContext';
-import { LEGACY_TERTIARY_BACKGROUND } from '../theme/seeds';
 import { showAppDialog } from '../lib/zustand/appDialogStore';
 
 const DOWNLOAD_PROGRESS_SIZE = 42;
@@ -69,10 +77,12 @@ const DownloadProgress = ({
   downloadedBytes,
   totalBytes,
   color,
+  trackColor = 'rgba(255,255,255,0.16)',
 }: {
   downloadedBytes: number;
   totalBytes: number;
   color: string;
+  trackColor?: string;
 }) => {
   const hasKnownTotal = totalBytes > 0;
   const progress = hasKnownTotal
@@ -96,7 +106,7 @@ const DownloadProgress = ({
           cx={DOWNLOAD_PROGRESS_CENTER}
           cy={DOWNLOAD_PROGRESS_CENTER}
           r={DOWNLOAD_PROGRESS_RADIUS}
-          fill="rgba(255,255,255,0.16)"
+          fill={trackColor}
         />
         {progress >= 1 ? (
           <Circle
@@ -117,6 +127,7 @@ const DownloadProgress = ({
 };
 
 type PendingDownload = {
+  downloadConnections?: number;
   downloadId: string;
   title: string;
   showName?: string;
@@ -187,41 +198,53 @@ const DownloadComponent = ({
   const focusBorderColor = useTVFocusBorderColor(primary);
   const provider = useContentStore(state => state.provider);
 
-  const videoDownload = useDownloadsStore(
-    state =>
-      (state.downloads[downloadId] &&
-        !isSubtitleDownloadItem(state.downloads[downloadId])
-        ? state.downloads[downloadId]
-        : null) ||
-      Object.values(state.downloads).find(
-        item =>
-          !isSubtitleDownloadItem(item) &&
-          item.infoUrl === infoUrl &&
-          item.sourceLink === link,
-      ),
+  const videoDownload = useDownloadsStore(state =>
+    findEpisodeDownload(Object.values(state.downloads), {
+      downloadId,
+      infoUrl,
+      link,
+      seasonTitle,
+      episodeName,
+    }),
   );
 
-  // useShallow: the filter returns a new array on every store change, which
-  // re-rendered every episode row on each download progress update.
   const subDownloads = useDownloadsStore(
     useShallow(state =>
-      Object.values(state.downloads).filter(
-        item =>
-          isSubtitleDownloadItem(item) &&
-          (item.id.startsWith(`${downloadId}_subtitle_`) ||
-            (item.infoUrl === infoUrl && item.sourceLink === link)),
-      ),
+      findEpisodeSubtitleDownloads(Object.values(state.downloads), {
+        downloadId,
+        videoDownloadId: videoDownload?.id,
+        infoUrl,
+        link,
+        seasonTitle,
+        episodeName,
+      }),
     ),
   );
+
+  const getTargetDownloadId = () =>
+    videoDownload?.id ||
+    resolveEpisodeDownloadId(
+      downloadId,
+      useDownloadsStore.getState().downloads,
+      {
+        downloadId,
+        infoUrl,
+        link,
+        seasonTitle,
+        episodeName,
+      },
+    );
 
   const removeDownload = useDownloadsStore(state => state.removeDownload);
   const [legacyDownloadedFile, setLegacyDownloadedFile] = useState<
     string | boolean
   >(false);
   const [downloadModal, setDownloadModal] = useState(false);
+  const [quickPreview, setQuickPreview] = useState<Stream | null>(null);
   const downloadButtonRef = React.useRef<View>(null);
   const setDownloadModalWithFocus = (visible: boolean) => {
     setDownloadModal(visible);
+    if (!visible) setQuickPreview(null);
     if (!visible && isTV) {
       setTimeout(() => {
         const handle = findNodeHandle(downloadButtonRef.current);
@@ -238,6 +261,17 @@ const DownloadComponent = ({
     useState<PendingDownload | null>(null);
   const [locationDialogVisible, setLocationDialogVisible] = useState(false);
   const [selectingLocation, setSelectingLocation] = useState(false);
+
+  // On iOS, UIKit drops presenting a second Modal while the bottom-sheet Modal is still dismissing.
+  useEffect(() => {
+    if (!pendingDownload || downloadModal || locationDialogVisible) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setLocationDialogVisible(true);
+    }, Platform.OS === 'ios' ? 120 : 0);
+    return () => clearTimeout(timer);
+  }, [downloadModal, locationDialogVisible, pendingDownload]);
 
   const isVideoActive = Boolean(
     videoDownload && CURRENT_DOWNLOAD_STATUSES.has(videoDownload.status),
@@ -277,38 +311,71 @@ const DownloadComponent = ({
       return;
     }
     setPendingDownload(request);
-    setLocationDialogVisible(true);
   };
 
   const selectLocationAndContinue = async () => {
     if (!pendingDownload || selectingLocation) {
       return;
     }
+    let location: DownloadLocationConfig | null = null;
     setSelectingLocation(true);
     try {
-      const location = await selectDownloadLocation();
-      if (!location || !(await validateDownloadLocationAccess(location))) {
+      const picked = await selectDownloadLocation();
+      if (picked.status === 'restricted') {
+        Toast.show(
+          RESTRICTED_DOWNLOAD_LOCATION_MESSAGE,
+          Toast.LONG,
+        );
         return;
       }
-      settingsStorage.setDownloadLocation(location);
-      const request = pendingDownload;
-      setPendingDownload(null);
-      setLocationDialogVisible(false);
-      await downloadManager(request);
+      if (picked.status !== 'selected') {
+        return;
+      }
+      if (!(await validateDownloadLocationAccess(picked.location))) {
+        Toast.show(
+          UNREADABLE_DOWNLOAD_LOCATION_MESSAGE,
+          Toast.LONG,
+        );
+        return;
+      }
+      location = picked.location;
+    } catch (error) {
+      console.log('Error picking download folder:', error);
+      Toast.show(
+        isTV
+          ? 'Install a TV file manager with a folder picker to change the location'
+          : 'Unable to open folder picker',
+        Toast.LONG,
+      );
+      return;
     } finally {
       setSelectingLocation(false);
     }
+
+    settingsStorage.setDownloadLocation(location);
+    const request = pendingDownload;
+    setPendingDownload(null);
+    setLocationDialogVisible(false);
+    await downloadManager(request);
   };
 
   useEffect(() => {
+    let cancelled = false;
     if (videoDownload) {
+      setLegacyDownloadedFile(false);
       return;
     }
+    setLegacyDownloadedFile(false);
     const checkIfDownloaded = async () => {
       const exists = await ifExists(fileName);
-      setLegacyDownloadedFile(exists);
+      if (!cancelled) {
+        setLegacyDownloadedFile(exists);
+      }
     };
     checkIfDownloaded();
+    return () => {
+      cancelled = true;
+    };
   }, [videoDownload, fileName]);
 
   // handle video download deletion
@@ -344,7 +411,7 @@ const DownloadComponent = ({
     try {
       const subItem = subDownloads.find(
         s =>
-          s.id === `${downloadId}_subtitle_${subTitle}` ||
+          s.id.endsWith(`_subtitle_${subTitle}`) ||
           s.title.includes(subTitle),
       );
       if (!subItem) {
@@ -378,13 +445,13 @@ const DownloadComponent = ({
   const isSubDownloaded = (subTitle: string): boolean => {
     return subDownloads.some(
       s =>
-        (s.id === `${downloadId}_subtitle_${subTitle}` ||
+        (s.id.endsWith(`_subtitle_${subTitle}`) ||
           s.title.includes(subTitle)) &&
         s.status === 'completed',
     );
   };
 
-  const downloadSingleVideoStream = async (server: Stream) => {
+  const downloadSingleVideoStream = async (server: Stream, downloadConnections?: number) => {
     const resolvedSkip =
       server.skip && server.skip.length > 0
         ? server.skip
@@ -394,8 +461,11 @@ const DownloadComponent = ({
             ? skip
             : undefined;
 
+    const targetDownloadId = getTargetDownloadId();
+
     await startDownloadWithLocation({
-      downloadId,
+      downloadId: targetDownloadId,
+      downloadConnections,
       title: title,
       showName,
       episodeName,
@@ -425,13 +495,14 @@ const DownloadComponent = ({
     });
   };
 
-  const downloadQuickStream = async (server: Stream) => {
-    await downloadSingleVideoStream(server);
+  const downloadQuickStream = async (server: Stream, connections?: number) => {
+    await downloadSingleVideoStream(server, connections);
 
     if (server.subtitles && server.subtitles.length > 0) {
       const sub = server.subtitles[0];
+      const targetDownloadId = getTargetDownloadId();
       await startDownloadWithLocation({
-        downloadId: `${downloadId}_subtitle_${sub.title}`,
+        downloadId: `${targetDownloadId}_subtitle_${sub.title}`,
         title: title + ' ' + sub.title + ' Subtitle ',
         showName,
         episodeName,
@@ -454,9 +525,18 @@ const DownloadComponent = ({
     }
   };
 
+  const selectQuickStream = async (server: Stream) => {
+    if (Platform.OS === 'ios' && !isTV) {
+      setQuickPreview(server);
+      setDownloadModal(true);
+    } else {
+      await downloadQuickStream(server);
+    }
+  };
+
   const fetchAndOpenSheet = async (isLongPress = false) => {
     const isAlwaysExternal =
-      settingsStorage.getBool('alwaysExternalDownloader') === true;
+      usesExternalApp('downloader');
     const shouldUseQuickDownload =
       Boolean(quickDownload) &&
       !isLongPress &&
@@ -468,12 +548,15 @@ const DownloadComponent = ({
       setDownloadModal(true);
     }
 
-    if (shouldUseQuickDownload && servers.length > 0 && !serverLoading) {
-      downloadQuickStream(servers[0]);
+    const cachedQuickStream = Platform.OS === 'ios'
+      ? servers.find(stream => !isTorrentStream(stream))
+      : servers[0];
+    if (shouldUseQuickDownload && cachedQuickStream && !serverLoading) {
+      await selectQuickStream(cachedQuickStream);
       return;
     }
 
-    if (serverLoading || (!isLongPress && servers.length > 0)) {
+    if (serverLoading || (!shouldUseQuickDownload && !isLongPress && servers.length > 0)) {
       return;
     }
 
@@ -487,7 +570,9 @@ const DownloadComponent = ({
         providerValue: providerValue || provider.value,
         isDownload: true,
       });
-      const validServers = availableServers || [];
+      const validServers = Platform.OS === 'ios' && shouldUseQuickDownload
+        ? (availableServers || []).filter(stream => !isTorrentStream(stream))
+        : availableServers || [];
       setServers(validServers);
       if (validServers.length === 0) {
         setServerError('No downloadable streams found');
@@ -495,7 +580,7 @@ const DownloadComponent = ({
           setDownloadModal(true);
         }
       } else if (shouldUseQuickDownload) {
-        await downloadQuickStream(validServers[0]);
+        await selectQuickStream(validServers[0]);
       }
     } catch (error: any) {
       console.error('Error fetching servers:', error);
@@ -516,50 +601,10 @@ const DownloadComponent = ({
     headers?: Record<string, string>,
   ) => {
     try {
-      const isTorrent =
-        targetType === 'torrent' || targetLink.startsWith('magnet:');
-      const intentParams: any = {
-        data: targetLink,
-        flags: 1,
-      };
-
-      if (!isTorrent) {
-        intentParams.type = 'application/octet-stream';
-      }
-
-      if (headers && Object.keys(headers).length > 0) {
-        const extra: Record<string, any> = {
-          ...headers,
-          headers: headers,
-          'android.media.intent.extra.HTTP_HEADERS': headers,
-        };
-
-        const referer = headers['Referer'] || headers['referer'];
-        if (referer) {
-          extra['android.intent.extra.REFERRER'] = referer;
-          extra['android.intent.extra.REFERRER_NAME'] = referer;
-        }
-
-        intentParams.extra = extra;
-      }
-
-      await IntentLauncher.startActivityAsync(
-        'android.intent.action.VIEW',
-        intentParams,
-      );
+      const torrent = targetType === 'torrent' || targetLink.startsWith('magnet:');
+      await launchDownloadApp('downloader', targetLink, torrent ? null : 'application/octet-stream', headers);
     } catch (error) {
-      console.log('Error opening with application/octet-stream:', error);
-      try {
-        await IntentLauncher.startActivityAsync('android.intent.action.VIEW', {
-          data: targetLink,
-        });
-      } catch (fallbackError) {
-        console.log('Fallback intent error:', fallbackError);
-        ToastAndroid.show(
-          'No app found to handle this download',
-          ToastAndroid.SHORT,
-        );
-      }
+      Toast.show(error instanceof Error ? error.message : 'Could not open downloader', Toast.LONG);
     }
   };
 
@@ -592,7 +637,7 @@ const DownloadComponent = ({
       <View
         collapsable={false}
         className="h-12 w-12 flex-row items-center justify-center rounded-full"
-        style={{ backgroundColor: LEGACY_TERTIARY_BACKGROUND }}>
+        style={{ backgroundColor: colors.surfaceContainerHigh }}>
         {isTV ? (
           <TVFocusable
             ref={downloadButtonRef}
@@ -631,6 +676,7 @@ const DownloadComponent = ({
                 downloadedBytes={currentActiveDownload?.downloadedBytes ?? 0}
                 totalBytes={currentActiveDownload?.totalBytes ?? 0}
                 color={primary}
+                trackColor={colors.surfaceContainerHighest}
               />
             ) : serverLoading ? (
               <LoadingIndicator size={28} color={primary} />
@@ -658,6 +704,7 @@ const DownloadComponent = ({
               downloadedBytes={currentActiveDownload?.downloadedBytes ?? 0}
               totalBytes={currentActiveDownload?.totalBytes ?? 0}
               color={primary}
+              trackColor={colors.surfaceContainerHighest}
             />
           </TouchableOpacity>
         ) : isVideoDownloaded || hasDownloadedSubs ? (
@@ -701,7 +748,7 @@ const DownloadComponent = ({
               borderWidth: focused ? 2 : 0,
               borderColor: focused ? focusBorderColor : 'transparent',
               backgroundColor: focused
-                ? 'rgba(255, 255, 255, 0.12)'
+                ? colors.surfaceContainerHighest
                 : 'transparent',
               transform: [{ scale: focused ? 1.15 : pressed ? 0.92 : 1 }],
             })}>
@@ -722,6 +769,7 @@ const DownloadComponent = ({
         setModal={setDownloadModalWithFocus}
         showModal={downloadModal}
         data={servers}
+        initialPreview={quickPreview}
         loading={serverLoading}
         error={serverError}
         title={[showName || title, episodeName].filter(Boolean).join(' · ')}
@@ -731,15 +779,30 @@ const DownloadComponent = ({
         downloadedSubtitles={downloadedSubsList}
         isSubDownloaded={isSubDownloaded}
         onDeleteSub={deleteSubtitleDownload}
-        onPressVideo={(server: Stream) => {
-          downloadSingleVideoStream(server);
+        subtitleSearchQuery={imdbId || showName || title}
+        onPressVideo={(server: Stream, connections?: number) => {
+          const isQuick =
+            quickPreview !== null &&
+            (server === quickPreview ||
+              (server.link === quickPreview.link &&
+                server.server === quickPreview.server));
+          const action = isQuick
+            ? downloadQuickStream(server, connections)
+            : downloadSingleVideoStream(server, connections);
+          action.catch(err => {
+            Toast.show(
+              err instanceof Error ? err.message : 'Unable to start download',
+              Toast.LONG,
+            );
+          });
         }}
         onPressExternalVideo={(server: Stream) => {
           openExternalApp(server.link, server.type, server.headers);
         }}
         onPressSubs={(sub: { link: string; type: string; title: string }) => {
+          const targetDownloadId = getTargetDownloadId();
           startDownloadWithLocation({
-            downloadId: `${downloadId}_subtitle_${sub.title}`,
+            downloadId: `${targetDownloadId}_subtitle_${sub.title}`,
             title: title + ' ' + sub.title + ' Subtitle ',
             showName,
             episodeName,
@@ -755,8 +818,15 @@ const DownloadComponent = ({
             sourceLink: link,
             url: sub.link,
             fileName: createSubtitleFileName(fileName, sub.title),
-            fileType: sub.type,
+            fileType: sub.type === 'text/vtt' ? 'vtt' : 'srt',
             deleteDownload: () => deleteSubtitleDownload(sub.title),
+          }).catch(err => {
+            Toast.show(
+              err instanceof Error
+                ? err.message
+                : 'Unable to start subtitle download',
+              Toast.LONG,
+            );
           });
         }}
         onPressExternalSubs={(sub: { link: string; type: string; title: string }) => {

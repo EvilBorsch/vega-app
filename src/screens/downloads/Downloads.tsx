@@ -6,6 +6,7 @@ import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   BackHandler,
+  Platform,
   Dimensions,
   FlatList,
   findNodeHandle,
@@ -27,7 +28,7 @@ import {
 } from '../../lib/downloadLibrary';
 import {useDownloadsMaintenance} from '../../lib/hooks/useDownloadsMaintenance';
 import {deleteLocalEpisodes} from '../../lib/localContent/delete';
-import {localLibraryItem} from '../../lib/localContent/library';
+import {localLibraryItem, localContentId} from '../../lib/localContent/library';
 import {settingsStorage} from '../../lib/storage';
 import {showAppDialog} from '../../lib/zustand/appDialogStore';
 import useDownloadsStore, {
@@ -37,16 +38,22 @@ import useDownloadsStore, {
 import useLocalContentStore from '../../lib/zustand/localContentStore';
 import {useShallow} from 'zustand/react/shallow';
 import {useM3Colors} from '../../theme/M3PaletteContext';
+import {useThemeBackdrop} from '../../theme/ThemeBackdropContext';
+import {isLightHex} from '../../theme/seeds';
 import CurrentDownloadsSection from '../settings/components/CurrentDownloadsSection';
 import MissingDownloadsSection from '../settings/components/MissingDownloadsSection';
 import DownloadsEmptyState from './components/DownloadsEmptyState';
 import DownloadsSelectionBottomBar from './components/DownloadsSelectionBottomBar';
 import DownloadsSelectionHeader from './components/DownloadsSelectionHeader';
+import {useFloatingTabBarInset} from '../../components/navigation/FloatingTabBarInsetContext';
 import {deleteDownloadedMediaGroups} from './utils/deleteDownloadGroups';
 
 const Downloads = () => {
   const insets = useSafeAreaInsets();
   const colors = useM3Colors();
+  const ThemeBackdrop = useThemeBackdrop();
+  const statusBarStyle = isLightHex(colors?.background) ? 'dark' : 'light';
+  const floatingTabBarInset = useFloatingTabBarInset();
   const focusBorderColor = useTVFocusBorderColor();
   const navigation =
     useNavigation<NativeStackNavigationProp<DownloadsStackParamList>>();
@@ -321,8 +328,9 @@ const Downloads = () => {
       destinations={currentDownloads.length > 0
         ? [currentDownloadActionRef]
         : hasCards ? [firstCardRef] : [exploreButtonRef]}
-      style={{flex: 1, backgroundColor: colors.background, paddingTop: isTV ? 0 : insets.top}}>
-      <StatusBar />
+      style={{flex: 1, backgroundColor: colors.background, paddingTop: isTV || (Platform.OS === 'ios' && !isSelectionMode) ? 0 : insets.top}}>
+      <ThemeBackdrop />
+      {screenFocused && <StatusBar style={statusBarStyle} />}
 
       {isSelectionMode ? (
         <DownloadsSelectionHeader
@@ -342,8 +350,8 @@ const Downloads = () => {
         columnWrapperStyle={{gap: itemSpacing, justifyContent: 'flex-start'}}
         contentContainerStyle={{
           paddingHorizontal: containerPadding,
-          paddingTop: isSelectionMode ? 14 : 0,
-          paddingBottom: isSelectionMode ? 120 : 80,
+          paddingTop: isSelectionMode ? 14 : Platform.OS === 'ios' && !isTV ? insets.top : 0,
+          paddingBottom: (isSelectionMode ? 120 : 80) + floatingTabBarInset,
         }}
         ListHeaderComponent={
           !isSelectionMode ? (
@@ -493,10 +501,8 @@ const Downloads = () => {
                     selectionMode={isSelectionMode}
                     onLongPress={() => handleCardLongPress(item.link)}
                     onPress={() => isSelectionMode ? handleCardPress(item.link) :
-                      navigation.navigate('Info', {
-                        link: item.link,
-                        provider: item.provider,
-                        poster: item.poster,
+                      navigation.navigate('DownloadedDetails', {
+                        localTitleId: localContentId(item.link)!,
                       })
                     }
                   />
@@ -506,7 +512,7 @@ const Downloads = () => {
           ) : null
         }
         ListEmptyComponent={
-          localItems.length === 0 ? (
+          localItems.length === 0 && currentDownloads.length === 0 ? (
             <DownloadsEmptyState
               exploreButtonRef={exploreButtonRef}
               onExploreLayout={updateExploreButtonNode}

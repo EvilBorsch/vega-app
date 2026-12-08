@@ -1,12 +1,13 @@
-import BackupExportDialog from '../../components/BackupExportDialog';
+import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import ScreenSafeArea from '../../components/ui/ScreenSafeArea';
+import ProviderAdultBadge from '../../components/ProviderAdultBadge';
+import {useBrowsingProvider, useVisibleInstalledProviders} from '../../lib/hooks/useVisibleProviders';
 import {
-  DevSettings,
-  ToastAndroid,
   View,
   ScrollView,
   findNodeHandle,
   Keyboard,
+  Platform,
   TextInput,
   BackHandler,
 } from 'react-native';
@@ -22,94 +23,143 @@ interface ProviderItemProps {
 
 import useTVNavigationStore from '../../lib/zustand/tvNavigationStore';
 
-const ProviderItem = React.memo(
-  ({
-    item,
-    isSelected,
-    isFirst,
-    isLast,
-    colors,
-    onSelect,
-  }: ProviderItemProps) => {
-    const itemRef = React.useRef<View>(null);
-    const [handle, setHandle] = React.useState<number | null>(null);
-    const screenFocused = useIsFocused();
-
-    return (
-      <View
+function ProviderItemContent({
+  item,
+  isSelected,
+  colors,
+}: {
+  item: ProviderExtension;
+  isSelected: boolean;
+  colors: any;
+}) {
+  return (
+    <View className="flex-col items-center justify-center h-full p-3">
+      <RenderProviderFlagIcon type={item.type} />
+      {item.adult === true && (
+        <View style={{position: 'absolute', left: 4, top: 6}}>
+          <ProviderAdultBadge />
+        </View>
+      )}
+      <AppText
+        numberOfLines={1}
+        role="labelMediumEmphasized"
         style={{
-          height: 84,
-          marginRight: 12,
-          width: 132,
+          color: isSelected ? colors.onSecondaryContainer : colors.onSurface,
+          marginTop: 9,
+          textAlign: 'center',
         }}>
-        <TVFocusable
-          ref={itemRef}
-          onLayout={() => {
-            if (!isTV) return;
-            if (itemRef.current) {
-              const h = findNodeHandle(itemRef.current);
-              setHandle(h);
-              if (screenFocused && isFirst && h) {
-                useTVNavigationStore.getState().setActiveScreenFocusHandle(h);
-              }
+        {item.display_name}
+      </AppText>
+      {isSelected && (
+        <View style={{position: 'absolute', right: 8, top: 8}}>
+          <MaterialIcons
+            name="check-circle"
+            size={18}
+            color={colors.onSecondaryContainer}
+          />
+        </View>
+      )}
+    </View>
+  );
+}
+
+const TVProviderItem = ({
+  item,
+  isSelected,
+  isFirst,
+  isLast,
+  colors,
+  onSelect,
+}: ProviderItemProps) => {
+  const itemRef = React.useRef<View>(null);
+  const [handle, setHandle] = React.useState<number | null>(null);
+  const screenFocused = useIsFocused();
+
+  return (
+    <View
+      style={{
+        height: 84,
+        marginRight: 12,
+        width: 132,
+      }}>
+      <TVFocusable
+        ref={itemRef}
+        onLayout={() => {
+          if (itemRef.current) {
+            const h = findNodeHandle(itemRef.current);
+            setHandle(h);
+            if (screenFocused && isFirst && h) {
+              useTVNavigationStore.getState().setActiveScreenFocusHandle(h);
             }
-          }}
-          onFocus={() => {
-            if (itemRef.current) {
-              const h = findNodeHandle(itemRef.current);
-              if (screenFocused && h) {
-                useTVNavigationStore.getState().setActiveScreenFocusHandle(h);
-              }
+          }
+        }}
+        onFocus={() => {
+          if (itemRef.current) {
+            const h = findNodeHandle(itemRef.current);
+            if (screenFocused && h) {
+              useTVNavigationStore.getState().setActiveScreenFocusHandle(h);
             }
-          }}
-          hasTVPreferredFocus={isTV && isFirst}
-          nextFocusRight={isLast ? handle : undefined}
-          onPress={() => onSelect(item)}
-          borderRadius={20}
-          focusScale={1.08}
-          style={{
-            flex: 1,
-            backgroundColor: isSelected ? colors.secondaryContainer : '#2A2A2A',
-            borderColor: isSelected ? colors.primary : '#5A5A5A',
-            borderRadius: 20,
-            borderWidth: isSelected ? 2 : 1,
-          }}>
-          <View className="flex-col items-center justify-center h-full p-3">
-            <RenderProviderFlagIcon type={item.type} />
-            <AppText
-              numberOfLines={1}
-              role="labelMediumEmphasized"
-              style={{
-                color: isSelected
-                  ? colors.onSecondaryContainer
-                  : colors.onSurface,
-                marginTop: 9,
-                textAlign: 'center',
-              }}>
-              {item.display_name}
-            </AppText>
-            {isSelected && (
-              <View style={{position: 'absolute', right: 8, top: 8}}>
-                <MaterialIcons
-                  name="check-circle"
-                  size={18}
-                  color={colors.onSecondaryContainer}
-                />
-              </View>
-            )}
-          </View>
-        </TVFocusable>
-      </View>
-    );
-  },
+          }
+        }}
+        hasTVPreferredFocus={isFirst}
+        nextFocusRight={isLast ? handle : undefined}
+        onPress={() => onSelect(item)}
+        borderRadius={20}
+        focusScale={1.08}
+        style={{
+          flex: 1,
+          backgroundColor: isSelected ? colors.secondaryContainer : colors.surfaceContainerHigh,
+          borderColor: isSelected ? colors.primary : colors.outlineVariant,
+          borderRadius: 20,
+          borderWidth: isSelected ? 2 : 1,
+        }}>
+        <ProviderItemContent
+          item={item}
+          isSelected={isSelected}
+          colors={colors}
+        />
+      </TVFocusable>
+    </View>
+  );
+};
+
+const MobileProviderItem = ({
+  item,
+  isSelected,
+  colors,
+  onSelect,
+}: ProviderItemProps) => (
+  <View
+    style={{
+      height: 84,
+      marginRight: 12,
+      width: 132,
+    }}>
+    <TVFocusable
+      onPress={() => onSelect(item)}
+      borderRadius={20}
+      style={{
+        flex: 1,
+        backgroundColor: isSelected ? colors.secondaryContainer : colors.surfaceContainerHigh,
+        borderColor: isSelected ? colors.primary : colors.outlineVariant,
+        borderRadius: 20,
+        borderWidth: isSelected ? 2 : 1,
+      }}>
+      <ProviderItemContent
+        item={item}
+        isSelected={isSelected}
+        colors={colors}
+      />
+    </TVFocusable>
+  </View>
 );
+
+const ProviderItem = React.memo(isTV ? TVProviderItem : MobileProviderItem);
 import React, {useCallback, useMemo} from 'react';
 import {
   settingsStorage,
-  clearAllMMKVStorage,
   ProviderExtension,
 } from '../../lib/storage';
-import * as Updates from 'expo-updates';
 import ReactNativeHapticFeedback from 'react-native-haptic-feedback';
 import useContentStore from '../../lib/zustand/contentStore';
 import {
@@ -118,7 +168,6 @@ import {
 } from '@react-navigation/native-stack';
 import {SettingsStackParamList, TabStackParamList} from '../../App';
 import {MaterialIcons} from '@expo/vector-icons';
-import Animated from 'react-native-reanimated';
 import {
   useFocusEffect,
   useIsFocused,
@@ -126,35 +175,67 @@ import {
 } from '@react-navigation/native';
 import RenderProviderFlagIcon from '../../components/RenderProviderFLagIcon';
 import useNavigationPreferencesStore from '../../lib/zustand/navigationPreferencesStore';
+import useFollowedShowsStore from '../../lib/zustand/followedShowsStore';
+import {getEpisodeUpdateIntervalLabel} from '../../lib/storage/FollowedShowsStorage';
 import GitHubStarButton from './components/GitHubStarButton';
 import DnsPreference from './components/DnsPreference';
+import Button from '../../components/ui/Button';
+import SearchField, {type SearchFieldRef} from '../../components/ui/SearchField';
 import SettingsRow from '../../components/ui/SettingsRow';
 import SettingsSection from '../../components/ui/SettingsSection';
+import {useSettingsTopBlur} from '../../components/ui/SettingsTopBlur';
 import AppText from '../../components/ui/Text';
 import {useM3Colors} from '../../theme/M3PaletteContext';
-import {showAppDialog} from '../../lib/zustand/appDialogStore';
-import {clearAppCache} from '../../lib/clearAppCache';
-import {exportBackup, pickBackup, restoreBackup, type BackupSelection} from '../../lib/backup';
 import {TVFocusable, TVFocusGuide} from '../../components/tv';
 import {isTV} from '../../lib/tv';
+import {isPlayStoreBuild} from '../../lib/appBuildConfig';
+import {searchSettings} from './settingsSearch';
+import {useFloatingTabBarInset} from '../../components/navigation/FloatingTabBarInsetContext';
 type Props = NativeStackScreenProps<SettingsStackParamList, 'Settings'>;
 
-const AnimatedSection = ({
-  children,
-}: {
-  delay: number;
-  children: React.ReactNode;
-}) => <View>{children}</View>;
-
 const Settings = ({navigation}: Props) => {
-  const [backupOptionsVisible, setBackupOptionsVisible] = React.useState(false);
+  const [searchQuery, setSearchQuery] = React.useState('');
+  const [searchFocused, setSearchFocused] = React.useState(false);
+  const followedShowsCount = useFollowedShowsStore(state => state.shows.length);
+  const followedUpdateInterval = useFollowedShowsStore(
+    state => state.updateInterval,
+  );
+  const followedShowsDescription =
+    followedShowsCount > 0
+      ? `${followedShowsCount} ${followedShowsCount === 1 ? 'show' : 'shows'} • ${getEpisodeUpdateIntervalLabel(followedUpdateInterval)}`
+      : `Automatic updates: ${getEpisodeUpdateIntervalLabel(followedUpdateInterval)}`;
+  const [searchHistory, setSearchHistory] = React.useState(
+    () => settingsStorage.getSettingsSearchHistory(),
+  );
+  const searchFieldRef = React.useRef<SearchFieldRef>(null);
+  const saveSearch = () => {
+    const query = searchQuery.trim();
+    if (!query) return;
+
+    const next = [
+      query,
+      ...searchHistory.filter(item => item.toLowerCase() !== query.toLowerCase()),
+    ].slice(0, 10);
+    settingsStorage.setSettingsSearchHistory(next);
+    setSearchHistory(next);
+  };
+  const isIOS = Platform.OS === 'ios';
+  const isPlayStore = isIOS || isPlayStoreBuild();
+  const searching = searchQuery.trim().length > 0;
+  const results = useMemo(
+    () => (searching ? searchSettings(searchQuery, {isTV, isPlayStore, isIOS}) : []),
+    [isIOS, isPlayStore, searchQuery, searching],
+  );
   const providerManagerRowRef = React.useRef<View>(null);
   const tabNavigation =
     useNavigation<NativeStackNavigationProp<TabStackParamList>>();
   const colors = useM3Colors();
-  const provider = useContentStore(state => state.provider);
+  const {top} = useSafeAreaInsets();
+  const {onScroll: handleTopBlurScroll, blurElement} = useSettingsTopBlur();
+  const floatingTabBarInset = useFloatingTabBarInset();
+  const provider = useBrowsingProvider();
   const setProvider = useContentStore(state => state.setProvider);
-  const installedProviders = useContentStore(state => state.installedProviders);
+  const installedProviders = useVisibleInstalledProviders();
   const hideDownloadsTab = useNavigationPreferencesStore(
     state => state.hideDownloadsTab,
   );
@@ -177,14 +258,33 @@ const Settings = ({navigation}: Props) => {
 
   useFocusEffect(
     useCallback(() => {
-      if (!isTV) return;
+      const currentlyFocusedInput = () =>
+        (TextInput as any).currentlyFocusedInput?.() ||
+        (TextInput as any).State?.currentlyFocusedInput?.();
+
       const backAction = () => {
-        const currentlyFocused =
-          (TextInput as any).currentlyFocusedInput?.() ||
-          (TextInput as any).State?.currentlyFocusedInput?.();
+        const currentlyFocused = currentlyFocusedInput();
         if (currentlyFocused || Keyboard.isVisible()) {
           (currentlyFocused as any)?.blur?.();
           Keyboard.dismiss();
+          if (!isTV) setSearchFocused(false);
+          return true;
+        }
+        // Touch devices have no other way out of the search panel, and the tab
+        // navigator would otherwise take the press.
+        if (!isTV) {
+          if (searchFocused) {
+            setSearchFocused(false);
+            return true;
+          }
+          if (searching) {
+            setSearchQuery('');
+            return true;
+          }
+          return false;
+        }
+        if (isTV) {
+          tabNavigation.navigate('HomeStack');
           return true;
         }
         if (navigation.canGoBack()) {
@@ -198,8 +298,11 @@ const Settings = ({navigation}: Props) => {
         'hardwareBackPress',
         backAction,
       );
-      return () => backHandler.remove();
-    }, [navigation, tabNavigation]),
+      return () => {
+        backHandler.remove();
+        setSearchFocused(false);
+      };
+    }, [isTV, navigation, searching, searchFocused, tabNavigation]),
   );
 
   const providersList = useMemo(
@@ -218,271 +321,270 @@ const Settings = ({navigation}: Props) => {
     [installedProviders, provider.value, colors, handleProviderSelect],
   );
 
-  const clearCacheHandler = useCallback(async () => {
-    if (settingsStorage.isHapticFeedbackEnabled()) {
-      ReactNativeHapticFeedback.trigger('virtualKey', {
-        enableVibrateFallback: true,
-        ignoreAndroidSystemSettings: false,
-      });
-    }
-    await clearAppCache();
-    ToastAndroid.show('App cache cleared', ToastAndroid.SHORT);
-  }, []);
-
-  const reloadApp = useCallback(async (reason: string) => {
-    if (Updates.isEnabled) {
-      await Updates.reloadAsync();
-      return;
-    }
-    DevSettings.reload(reason);
-  }, []);
-
-  const eraseAllLocalData = useCallback(async () => {
-    clearAllMMKVStorage();
-    await reloadApp('All MMKV storage erased');
-  }, [reloadApp]);
-
-  const exportBackupHandler = useCallback(async (selection: BackupSelection) => {
-    setBackupOptionsVisible(false);
-    try {
-      if (await exportBackup(selection)) {
-        ToastAndroid.show('Backup saved', ToastAndroid.SHORT);
-      }
-    } catch (error) {
-      console.error('Failed to export backup:', error);
-      ToastAndroid.show('Failed to save backup', ToastAndroid.SHORT);
-    }
-  }, []);
-
-  const importBackupHandler = useCallback(async () => {
-    try {
-      const backup = await pickBackup();
-      if (!backup) {
-        return;
-      }
-      showAppDialog({
-        title: 'Restore backup?',
-        message:
-          `This restores ${[backup.settings !== undefined && 'settings', backup.library !== undefined && 'library', backup.providers !== undefined && 'providers'].filter(Boolean).join(', ')}. Sections absent from the backup stay unchanged. Vega will restart after restoring.`,
-        actions: [
-          {label: 'Cancel'},
-          {
-            label: 'Restore',
-            variant: 'primary',
-            onPress: async () => {
-              restoreBackup(backup);
-              await reloadApp('Backup restored');
-            },
-          },
-        ],
-      });
-    } catch (error) {
-      showAppDialog({
-        title: 'Could not restore backup',
-        message:
-          error instanceof Error ? error.message : 'Failed to read the file',
-        variant: 'error',
-        actions: [{label: 'OK'}],
-      });
-    }
-  }, [reloadApp]);
-
-  const confirmEraseAllLocalData = useCallback(() => {
-    showAppDialog({
-      title: 'Erase all local data?',
-      message:
-        'This permanently erases every Vega MMKV store, including settings, installed provider data, Library, Continue watching, download records, and cached state. This cannot be undone. Downloaded media files on disk are not deleted.',
-      variant: 'error',
-      actions: [
-        {label: 'Cancel'},
-        {
-          label: 'Erase everything',
-          variant: 'destructive',
-          onPress: eraseAllLocalData,
-        },
-      ],
-    });
-  }, [eraseAllLocalData]);
-
-  const ScrollContainer = isTV ? ScrollView : Animated.ScrollView;
-
   return (
-    <ScreenSafeArea className="bg-m3-background">
+    <ScreenSafeArea className="bg-m3-background" {...(Platform.OS === 'ios' && !isTV ? {edges: ['left', 'right'] as const} : {})}>
       <TVFocusGuide
         autoFocus={true}
         trapFocusRight={true}
         trapFocusDown={true}
         style={{flex: 1}}>
-        <ScrollContainer
+        <ScrollView
           focusable={false}
           accessible={false}
-          className="h-full w-full bg-m3-background"
+          className="h-full w-full"
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           bounces={true}
           overScrollMode="always"
+          onScroll={handleTopBlurScroll}
+          scrollEventThrottle={16}
           contentContainerStyle={{
-            paddingTop: 15,
-            paddingBottom: 24,
+            paddingTop: 15 + (Platform.OS === 'ios' && !isTV ? top : 0),
+            paddingBottom: 24 + floatingTabBarInset,
             flexGrow: 1,
           }}>
           <View className="p-5">
+            <AppText
+              role="headlineLargeEmphasized"
+              className="mb-6 text-m3-on-background">
+              Settings
+            </AppText>
+
             {isTV ? (
-              <AppText
-                role="headlineLargeEmphasized"
-                className="mb-6 text-m3-on-background">
-                Settings
-              </AppText>
-            ) : (
-              <Animated.View>
-                <AppText
-                  role="headlineLargeEmphasized"
-                  className="mb-6 text-m3-on-background">
-                  Settings
-                </AppText>
-              </Animated.View>
-            )}
-
-            {/* Content provider section */}
-            <AnimatedSection delay={100}>
-              <View className="mb-6">
-                <AppText
-                  role="labelLarge"
-                  className="mb-3"
-                  style={{color: colors.onSurfaceVariant}}>
-                  Content Provider
-                </AppText>
-                <View
-                  style={{
-                    backgroundColor: colors.background,
-                    borderColor: colors.outlineVariant,
-                    borderRadius: 24,
-                    borderWidth: 1,
-                    height: 116,
-                    justifyContent: 'center',
-                  }}>
-                  <ScrollView
-                    horizontal
-                    nestedScrollEnabled
-                    focusable={false}
-                    accessible={false}
-                    showsHorizontalScrollIndicator={false}
-                    style={{flexGrow: 0}}
-                    contentContainerStyle={{
-                      alignItems: 'center',
-                      paddingHorizontal: 10,
-                    }}>
-                    <View style={{flexDirection: 'row', alignItems: 'center'}}>
-                      {providersList}
-                    </View>
-                    {installedProviders.length === 0 && (
-                      <AppText
-                        role="bodyMedium"
-                        style={{color: colors.onSurfaceVariant}}>
-                        No providers installed
-                      </AppText>
-                    )}
-                  </ScrollView>
-                </View>
-              </View>
-              <SettingsSection title="Provider tools">
-                <SettingsRow
-                  ref={providerManagerRowRef}
-                  hasTVPreferredFocus={isTV && installedProviders.length === 0}
-                  title="Provider Manager"
-                  description="Install, update, and test provider extensions"
-                  icon="puzzle-outline"
-                  divider={false}
-                  onPress={() => navigation.navigate('Extensions')}
-                />
-              </SettingsSection>
-            </AnimatedSection>
-
-            {/* Network Section */}
-            <AnimatedSection delay={150}>
-              <SettingsSection title="Network">
-                <DnsPreference />
-              </SettingsSection>
-            </AnimatedSection>
-
-            {/* Main options section */}
-            <AnimatedSection delay={200}>
-              <SettingsSection title="Options">
-                <SettingsRow
-                  title="Appearance"
-                  // description="Accent colors and launcher icon"
-                  icon="palette-outline"
-                  onPress={() => navigation.navigate('Appearance')}
-                />
-                <SettingsRow
-                  title="Player settings"
-                  icon="play-circle-outline"
-                  onPress={() => navigation.navigate('PlayerSettings')}
-                />
-                {hideDownloadsTab && (
-                  <SettingsRow
-                    title="Downloads"
-                    icon="download-circle-outline"
-                    onPress={() => navigation.navigate('DownloadsStack')}
+              <View style={{flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 20}}>
+                <View style={{flex: 1}}>
+                  <SearchField
+                    ref={searchFieldRef}
+                    value={searchQuery}
+                    onChangeText={setSearchQuery}
+                    onSubmit={saveSearch}
+                    onFocusChange={focused => setSearchFocused(focused)}
+                    placeholder="Search settings"
+                    hasTVPreferredFocus={false}
                   />
+                </View>
+                {searchQuery.length > 0 && (
+                  <TVFocusable
+                    accessibilityLabel="Clear settings search"
+                    accessibilityRole="button"
+                    borderRadius={22}
+                    onPress={() => {
+                      setSearchQuery('');
+                      searchFieldRef.current?.focus();
+                    }}
+                    style={{
+                      alignItems: 'center',
+                      backgroundColor: colors.surfaceContainerHigh,
+                      borderRadius: 22,
+                      height: 48,
+                      justifyContent: 'center',
+                      width: 48,
+                    }}>
+                    <MaterialIcons name="close" size={22} color={colors.onSurfaceVariant} />
+                  </TVFocusable>
                 )}
-                <SettingsRow
-                  title="Preferences"
-                  icon="tune-variant"
-                  divider={false}
-                  onPress={() => navigation.navigate('Preferences')}
+              </View>
+            ) : (
+              <View style={{marginBottom: 20}}>
+                <SearchField
+                  ref={searchFieldRef}
+                  value={searchQuery}
+                  onChangeText={setSearchQuery}
+                  onSubmit={saveSearch}
+                  onClear={() => {
+                    setSearchQuery('');
+                    searchFieldRef.current?.blur();
+                    setSearchFocused(false);
+                    Keyboard.dismiss();
+                  }}
+                  onFocusChange={setSearchFocused}
+                  placeholder="Search settings"
                 />
-              </SettingsSection>
-            </AnimatedSection>
+              </View>
+            )}
+            {searching ? (
+              results.length > 0 ? (
+                <SettingsSection title="Search results">
+                  {results.map((result, index) => result.route === 'Settings' ? (
+                    <DnsPreference key={result.label} />
+                  ) : (
+                    <SettingsRow
+                      key={result.label}
+                      title={result.label}
+                      description={result.page}
+                      divider={index < results.length - 1}
+                      onPress={() => {
+                        saveSearch();
+                        Keyboard.dismiss();
+                        switch (result.route) {
+                          case 'Settings':
+                          case 'Extensions':
+                          case 'DownloadsStack':
+                          case 'PlayerControlSettings':
+                            navigation.navigate(result.route);
+                            break;
+                          default:
+                            navigation.navigate(result.route, {setting: result.target ?? (result.label === result.page || result.page === 'Vega' ? undefined : result.label)});
+                        }
+                      }}
+                    />
+                  ))}
+                </SettingsSection>
+              ) : (
+                <AppText role="bodyMedium" style={{color: colors.onSurfaceVariant}}>
+                  No matching settings
+                </AppText>
+              )
+            ) : searchFocused && searchHistory.length > 0 ? (
+              <>
+                <SettingsSection title="Recent searches">
+                  {searchHistory.map((query, index) => (
+                    <SettingsRow
+                      key={query}
+                      title={query}
+                      icon="history"
+                      divider={index < searchHistory.length - 1}
+                      onPress={() => {
+                        setSearchQuery(query);
+                        Keyboard.dismiss();
+                      }}
+                    />
+                  ))}
+                </SettingsSection>
+                <View style={{alignItems: 'center'}}>
+                  <Button
+                    variant="text"
+                    onPress={() => {
+                      settingsStorage.setSettingsSearchHistory([]);
+                      setSearchHistory([]);
+                      if (isTV) searchFieldRef.current?.focus();
+                    }}>
+                    Clear search history
+                  </Button>
+                </View>
+              </>
+            ) : (
+              <>
+                <View className="mb-6">
+                  <AppText
+                    role="labelLarge"
+                    className="mb-3"
+                    style={{color: colors.onSurfaceVariant}}>
+                    Content Provider
+                  </AppText>
+                  <View
+                    style={{
+                      backgroundColor: colors.surfaceContainerLow,
+                      borderRadius: 24,
+                      height: 116,
+                      justifyContent: 'center',
+                    }}>
+                    <ScrollView
+                      horizontal
+                      nestedScrollEnabled
+                      focusable={false}
+                      accessible={false}
+                      showsHorizontalScrollIndicator={false}
+                      style={{flexGrow: 0}}
+                      contentContainerStyle={{
+                        alignItems: 'center',
+                        paddingHorizontal: 10,
+                      }}>
+                      <View style={{flexDirection: 'row', alignItems: 'center'}}>
+                        {providersList}
+                      </View>
+                      {installedProviders.length === 0 && (
+                        <AppText
+                          role="bodyMedium"
+                          style={{color: colors.onSurfaceVariant}}>
+                          No providers installed
+                        </AppText>
+                      )}
+                    </ScrollView>
+                  </View>
+                </View>
+                <SettingsSection title="Provider tools">
+                  <SettingsRow
+                    ref={providerManagerRowRef}
+                    hasTVPreferredFocus={isTV && installedProviders.length === 0}
+                    title="Provider Manager"
+                    description="Install, update, and test provider extensions"
+                    icon="puzzle-outline"
+                    divider={false}
+                    onPress={() => navigation.navigate('Extensions')}
+                  />
+                </SettingsSection>
 
-            {/* Data Management section */}
-            <AnimatedSection delay={300}>
-              <SettingsSection title="Data Management">
-                <SettingsRow
-                  title="Clear Cache"
-                  description="Clear temporary cache and images"
-                  icon="delete-outline"
-                  onPress={clearCacheHandler}
-                />
-                <SettingsRow
-                  title="Export backup"
-                  description="Save settings, providers and library to a file"
-                  icon="content-save-outline"
-                  onPress={() => setBackupOptionsVisible(true)}
-                />
-                <SettingsRow
-                  title="Import backup"
-                  description="Restore settings, providers and library from a file"
-                  icon="backup-restore"
-                  onPress={importBackupHandler}
-                />
-                <SettingsRow
-                  title="Erase all local data"
-                  description="Erase all local data"
-                  icon="delete-alert-outline"
-                  divider={false}
-                  onPress={confirmEraseAllLocalData}
-                />
-              </SettingsSection>
-            </AnimatedSection>
+                <SettingsSection title="Network">
+                  <DnsPreference />
+                </SettingsSection>
 
-            {/* About & GitHub section */}
-            <AnimatedSection delay={400}>
-              <SettingsSection title="About">
-                <SettingsRow
-                  title="About Vega"
-                  icon="information-outline"
-                  onPress={() => navigation.navigate('About')}
-                />
-                <GitHubStarButton primary={colors.primary} />
-              </SettingsSection>
-            </AnimatedSection>
+                <SettingsSection title="Updates">
+                  <SettingsRow
+                    title="Followed shows"
+                    description={followedShowsDescription}
+                    icon="bell-outline"
+                    divider={false}
+                    onPress={() => navigation.navigate('FollowedShows')}
+                  />
+                </SettingsSection>
+
+                <SettingsSection title="Options">
+                  <SettingsRow
+                    title="Appearance"
+                    description="Theme mode, background, colors, and layout"
+                    icon="palette-outline"
+                    onPress={() => navigation.navigate('Appearance')}
+                  />
+                  <SettingsRow
+                    title="Player settings"
+                    description="Playback controls, subtitles, and gestures"
+                    icon="play-circle-outline"
+                    onPress={() => navigation.navigate('PlayerSettings')}
+                  />
+                  {hideDownloadsTab && (
+                    <SettingsRow
+                      title="Downloads"
+                      description="Manage saved videos and active downloads"
+                      icon="download-circle-outline"
+                      onPress={() => navigation.navigate('DownloadsStack')}
+                    />
+                  )}
+                  <SettingsRow
+                    title="Preferences"
+                    description="Downloads, search, and app behavior"
+                    icon="tune-variant"
+                    divider={false}
+                    onPress={() => navigation.navigate('Preferences')}
+                  />
+                </SettingsSection>
+
+                <SettingsSection title="Data Management">
+                  <SettingsRow
+                    title="Data management"
+                    description="Backups, cache, watch progress, and sync"
+                    icon="database-outline"
+                    divider={false}
+                    onPress={() => navigation.navigate('DataManagement')}
+                  />
+                </SettingsSection>
+
+                <SettingsSection title="Vega">
+                  <SettingsRow
+                    title={isPlayStore ? 'About Vega' : 'About & updates'}
+                    description={isPlayStore ? 'Version and app details' : 'Version, updates, and diagnostics'}
+                    icon="information-outline"
+                    onPress={() => navigation.navigate('About')}
+                  />
+                  <GitHubStarButton primary={colors.primary} />
+                </SettingsSection>
+              </>
+            )}
           </View>
-        </ScrollContainer>
+        </ScrollView>
+        {blurElement}
       </TVFocusGuide>
-      {backupOptionsVisible && <BackupExportDialog
-        onClose={() => setBackupOptionsVisible(false)} onExport={exportBackupHandler} />}
     </ScreenSafeArea>
   );
 };

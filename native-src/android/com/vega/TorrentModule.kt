@@ -6,6 +6,8 @@ import org.libtorrent4j.*
 import org.libtorrent4j.alerts.*
 import org.libtorrent4j.swig.settings_pack
 import java.io.File
+import java.net.URI
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -57,14 +59,23 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
         private const val STALL_RECONNECT_MS = 30_000L
         private const val REANNOUNCE_GAP_MS = 20_000L
         private const val RECONNECT_GAP_MS = 45_000L
-        private val health = java.util.concurrent.ConcurrentHashMap<String, StreamHealth>()
+        private var sessionManager: SessionManager? = null
+        private var streamServer: TorrentStreamServer? = null
+        private val torrentHandles = ConcurrentHashMap<String, TorrentHandle>()
+        private val torrentSavePaths = ConcurrentHashMap<String, String>()
+        private val torrentOutputPaths = ConcurrentHashMap<String, String>()
+        private val health = ConcurrentHashMap<String, StreamHealth>()
+        // libtorrent removes torrents asynchronously. Adding the same hash right after
+        // a delete (a retry) must not pick up the handle that is about to disappear.
+        private val removing = ConcurrentHashMap<String, Long>()
+        private val userPaused = ConcurrentHashMap.newKeySet<String>()
         private var watchdog: java.util.concurrent.ScheduledExecutorService? = null
         @Volatile private var sessionStartedAt = 0L
         // Swarm monitor: releases added while a source list is open, each downloading
         // the start of its video, to show their real peers and speed.
         private const val TEST_BYTES = 24L * 1024L * 1024L
-        private val testing = java.util.concurrent.ConcurrentHashMap<String, Long>()
-        private val monitored = java.util.concurrent.ConcurrentHashMap<String, MonitorSample>()
+        private val testing = ConcurrentHashMap<String, Long>()
+        private val monitored = ConcurrentHashMap<String, MonitorSample>()
         // Public trackers asked for live seeder counts (BEP 15 UDP scrape).
         private val SCRAPE_TRACKERS = listOf(
             "tracker.opentrackr.org" to 1337, "open.stealth.si" to 80, "tracker.torrent.eu.org" to 451,
@@ -72,18 +83,35 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
             "opentor.net" to 6969, "retracker01-msk-virt.corbina.net" to 80,
         )
         // Monitored releases the player picked; stopping the monitor leaves them running.
-        private val claimed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-        private var sessionManager: SessionManager? = null
-        private var streamServer: TorrentStreamServer? = null
-        private val torrentHandles = mutableMapOf<String, TorrentHandle>()
-        private val torrentSavePaths = mutableMapOf<String, String>()
-        private val torrentOutputPaths = mutableMapOf<String, String>()
-        // libtorrent removes torrents asynchronously. Adding the same hash right after
-        // a delete (a retry) must not pick up the handle that is about to disappear.
-        private val removing = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        private val claimed = ConcurrentHashMap.newKeySet<String>()
     }
 
     override fun getName(): String = "TorrentModule"
+
+    private fun streamCacheDir(): File = File(reactApplicationContext.cacheDir, "torrents")
+
+    private fun legacyStreamDir(): File = File(reactApplicationContext.filesDir, "torrents")
+
+    private fun hasActiveTorrentIn(dir: File): Boolean {
+        val dirPath = try { dir.canonicalPath } catch (_: Exception) { dir.absolutePath }
+        val prefix = dirPath + File.separator
+        return torrentSavePaths.values.any { saved ->
+            val savedPath = try { File(saved).canonicalPath } catch (_: Exception) { saved }
+            savedPath == dirPath || savedPath.startsWith(prefix)
+        }
+    }
+
+    private fun cleanupStaleStreamDirs() {
+        for (dir in listOf(legacyStreamDir(), streamCacheDir())) {
+            if (dir.exists() && !hasActiveTorrentIn(dir)) {
+                try {
+                    dir.deleteRecursively()
+                } catch (e: Exception) {
+                    VegaLog.w(TAG, "Failed to clean stale torrent dir ${dir.absolutePath}", e)
+                }
+            }
+        }
+    }
 
     private fun ensureSession(): SessionManager {
         sessionManager?.let { if (it.isRunning) return it }
@@ -118,7 +146,11 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
         sp.setBoolean(settings_pack.bool_types.strict_end_game_mode.swigValue(), false)
         sp.setBoolean(settings_pack.bool_types.announce_to_all_trackers.swigValue(), true)
         sp.setBoolean(settings_pack.bool_types.announce_to_all_tiers.swigValue(), true)
-        
+        // mmapped files fault with SIGBUS when they are truncated or replaced behind
+        // libtorrent's back (cache cleanup, user delete, storage manager). Regular
+        // pread/pwrite returns a clean error instead of killing the process.
+        sp.setInteger(settings_pack.int_types.mmap_file_size_cutoff.swigValue(), Int.MAX_VALUE)
+
         // Network-level outcomes; without them a magnet that never gets peers says nothing.
         sm.addListener(object : AlertListener {
             override fun types(): IntArray? = null
@@ -133,6 +165,7 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
         sm.start(SessionParams(sp))
         sessionStartedAt = System.currentTimeMillis()
         sessionManager = sm
+        cleanupStaleStreamDirs()
         VegaLog.d(TAG, "SessionManager started, running=${sm.isRunning}")
         ensureWatchdog()
         return sm
@@ -170,7 +203,7 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
             if (th == null || !th.isValid) continue
             val st = try { th.status() } catch (_: Exception) { continue }
             val received = st.totalPayloadDownload()
-            val idle = st.hasMetadata() && (st.isFinished || st.isSeeding)
+            val idle = hash in userPaused || (st.hasMetadata() && (st.isFinished || st.isSeeding))
             if (received > h.received || idle) {
                 h.received = received
                 h.lastProgressAt = now
@@ -231,6 +264,51 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
         return builder.toString()
     }
 
+    private fun sanitizeMagnet(magnet: String): String? {
+        val trimmed = magnet.trim()
+        if (trimmed.length > 8192 || !trimmed.startsWith("magnet:?", ignoreCase = true)) {
+            return null
+        }
+        val params = trimmed.substringAfter('?').split('&')
+        if (params.none { it.startsWith("xt=", ignoreCase = true) }) return null
+        val kept = ArrayList<String>(params.size)
+        for (param in params) {
+            if (!param.startsWith("tr=", ignoreCase = true)) {
+                kept.add(param)
+                continue
+            }
+            val raw = param.substring(3)
+            val decoded = try {
+                java.net.URLDecoder.decode(raw, "UTF-8")
+            } catch (_: Exception) {
+                continue
+            }
+            if (isSafeTrackerUrl(decoded)) {
+                kept.add("tr=" + java.net.URLEncoder.encode(decoded, "UTF-8"))
+            }
+        }
+        if (kept.isEmpty()) return null
+        return "magnet:?" + kept.joinToString("&")
+    }
+
+    private fun isSafeTrackerUrl(value: String): Boolean {
+        if (value.isEmpty() || value.length > 2048) return false
+        return try {
+            val uri = URI(value)
+            val scheme = uri.scheme?.lowercase()
+            if (scheme != "http" && scheme != "https" && scheme != "udp" &&
+                scheme != "ws" && scheme != "wss") return false
+            val host = uri.host
+            if (host.isNullOrEmpty() || host.length > 253) return false
+            if (host.any { it.isWhitespace() || it == '/' || it == '\\' }) return false
+            val port = uri.port
+            if (port != -1 && (port < 1 || port > 65535)) return false
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     @ReactMethod
     fun initEngine(promise: Promise) {
         try {
@@ -258,17 +336,19 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
 
                 val sm = ensureSession()
                 val server = ensureServer()
-                val downloadDir = outputFolder
-                    ?: (reactApplicationContext.filesDir.absolutePath + "/torrents")
+                val downloadDir = outputFolder ?: streamCacheDir().absolutePath
                 File(downloadDir).mkdirs()
 
-                // A release under a swarm test is the player's now; the test must not remove it.
-                if (expectedHash != null && testing.containsKey(expectedHash)) claimed.add(expectedHash)
-                if (expectedHash != null && removing.remove(expectedHash) != null) {
-                    var waits = 0
-                    while (waits < 50 && sm.find(Sha1Hash.parseHex(expectedHash))?.isValid == true) {
-                        Thread.sleep(100)
-                        waits++
+                if (expectedHash != null) {
+                    // A release under a swarm test is the player's now; the test must not remove it.
+                    if (testing.containsKey(expectedHash)) claimed.add(expectedHash)
+                    userPaused.remove(expectedHash)
+                    if (removing.remove(expectedHash) != null) {
+                        var waits = 0
+                        while (waits < 50 && sm.find(Sha1Hash.parseHex(expectedHash))?.isValid == true) {
+                            Thread.sleep(100)
+                            waits++
+                        }
                     }
                 }
 
@@ -278,7 +358,7 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                     existing = sm.find(Sha1Hash.parseHex(expectedHash))
                     if (existing != null && existing.isValid) {
                         torrentHandles[expectedHash] = existing
-                        torrentSavePaths[expectedHash] = downloadDir
+                        torrentSavePaths.putIfAbsent(expectedHash, downloadDir)
                     }
                 }
 
@@ -295,7 +375,9 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                     }
                     try {
                         if (existing.status().hasMetadata()) {
-                            server.registerTorrent(expectedHash!!, File(downloadDir))
+                            expectedHash?.let { health.putIfAbsent(it, StreamHealth()) }
+                            val existingDir = expectedHash?.let { torrentSavePaths[it] } ?: downloadDir
+                            server.registerTorrent(expectedHash!!, File(existingDir))
                             promise.resolve(buildTorrentInfo(existing))
                             return@Thread
                         }
@@ -366,16 +448,36 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                 }
 
                 sm.addListener(listener)
-                if (expectedHash != null) health.putIfAbsent(expectedHash, StreamHealth())
 
                 VegaLog.d(TAG, "Starting download: $magnetOrUrl -> $downloadDir")
                 if (magnetOrUrl.startsWith("magnet:") ||
                     magnetOrUrl.startsWith("http://") ||
                     magnetOrUrl.startsWith("https://")) {
-                    val source = if (magnetOrUrl.startsWith("magnet:")) withPublicTrackers(magnetOrUrl) else magnetOrUrl
+                    val source =
+                        if (magnetOrUrl.startsWith("magnet:")) {
+                            val safeMagnet = sanitizeMagnet(magnetOrUrl)
+                            if (safeMagnet == null) {
+                                sm.removeListener(listener)
+                                promise.reject(
+                                    "TORRENT_INVALID_MAGNET",
+                                    "The magnet link is malformed",
+                                )
+                                return@Thread
+                            }
+                            withPublicTrackers(safeMagnet)
+                        } else {
+                            magnetOrUrl
+                        }
+                    if (expectedHash != null) health.putIfAbsent(expectedHash, StreamHealth())
                     sm.download(source, File(downloadDir), TorrentFlags.AUTO_MANAGED)
                 } else {
+                    if (magnetOrUrl.length > 4096 || magnetOrUrl.indexOf('\u0000') >= 0) {
+                        sm.removeListener(listener)
+                        promise.reject("TORRENT_INVALID_FILE", "The torrent file path is invalid")
+                        return@Thread
+                    }
                     val ti = TorrentInfo(File(magnetOrUrl))
+                    if (expectedHash != null) health.putIfAbsent(expectedHash, StreamHealth())
                     sm.download(ti, File(downloadDir))
                 }
                 // download() ignores a torrent kept from an earlier attempt, so no add alert
@@ -385,7 +487,6 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                 if (added?.status()?.hasMetadata() == true) {
                     metadataLatch.countDown()
                 }
-
                 VegaLog.d(TAG, "Waiting for metadata (${METADATA_TIMEOUT_SECONDS}s timeout)...")
                 var gotMetadata = false
                 for (waited in 5..METADATA_TIMEOUT_SECONDS step 5) {
@@ -399,6 +500,7 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                 sm.removeListener(listener)
 
                 if (addError != null) {
+                    expectedHash?.let { health.remove(it) }
                     promise.reject("ADD_ERROR", addError)
                     return@Thread
                 }
@@ -755,6 +857,7 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     @ReactMethod
     fun pauseTorrent(infoHash: String, promise: Promise) {
         try {
+            userPaused.add(infoHash)
             val th = try { ensureSession().find(Sha1Hash.parseHex(infoHash)) } catch(e: Exception) { null }
             th?.pause()
             promise.resolve(null)
@@ -766,6 +869,8 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     @ReactMethod
     fun resumeTorrent(infoHash: String, promise: Promise) {
         try {
+            userPaused.remove(infoHash)
+            health[infoHash]?.lastProgressAt = System.currentTimeMillis()
             val th = try { ensureSession().find(Sha1Hash.parseHex(infoHash)) } catch(e: Exception) { null }
             th?.resume()
             promise.resolve(null)
@@ -856,22 +961,41 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
 
         streamServer?.unregisterTorrent(infoHash)
         health.remove(infoHash)
+        userPaused.remove(infoHash)
         claimed.remove(infoHash)
         torrentHandles.remove(infoHash)
         torrentSavePaths.remove(infoHash)
         torrentOutputPaths.remove(infoHash)
 
+        val saveRoot = savePath?.let { path ->
+            try { File(path).canonicalFile } catch (_: Exception) { File(path) }
+        }
         for (path in pathsToDelete) {
             try {
                 val f = File(path)
                 f.delete()
-                // Delete parent dir if it's empty and not the root savePath
-                val parent = f.parentFile
-                if (parent != null && parent.absolutePath != savePath && parent.list()?.isEmpty() == true) {
-                    parent.delete()
+                var parent = f.parentFile
+                while (parent != null) {
+                    val canonicalParent = try { parent.canonicalFile } catch (_: Exception) { parent }
+                    if (saveRoot != null && canonicalParent == saveRoot) break
+                    if (parent.list()?.isEmpty() != true) break
+                    if (!parent.delete()) break
+                    parent = parent.parentFile
                 }
             } catch (_: Exception) {}
         }
+    }
+
+    @ReactMethod
+    fun clearStreamCache(promise: Promise) {
+        Thread {
+            try {
+                cleanupStaleStreamDirs()
+                promise.resolve(true)
+            } catch (e: Exception) {
+                promise.reject("CLEANUP_ERROR", e.message, e)
+            }
+        }.start()
     }
 
     /** What the monitor has seen of a release since it was added. */
@@ -898,19 +1022,20 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
         Thread {
             try {
                 val sm = ensureSession()
-                val dir = reactApplicationContext.filesDir.absolutePath + "/torrents"
-                File(dir).mkdirs()
+                val dir = streamCacheDir()
+                dir.mkdirs()
                 for (i in 0 until magnets.size()) {
                     val magnet = magnets.getString(i) ?: continue
+                    val safeMagnet = sanitizeMagnet(magnet) ?: continue
                     val hash = Regex("btih:([a-fA-F0-9]{40})", RegexOption.IGNORE_CASE)
-                        .find(magnet)?.groupValues?.get(1)?.lowercase() ?: continue
+                        .find(safeMagnet)?.groupValues?.get(1)?.lowercase() ?: continue
                     if (monitored.containsKey(hash)) continue
                     // A release already in the session (playing) is measured as it is.
                     val present = sm.find(Sha1Hash.parseHex(hash))?.isValid == true
                     if (!present) {
                         testing[hash] = System.currentTimeMillis()
-                        torrentSavePaths[hash] = dir
-                        sm.download(withPublicTrackers(magnet), File(dir), TorrentFlags.AUTO_MANAGED)
+                        torrentSavePaths[hash] = dir.absolutePath
+                        sm.download(withPublicTrackers(safeMagnet), dir, TorrentFlags.AUTO_MANAGED)
                         takeControl(sm.find(Sha1Hash.parseHex(hash)))
                     }
                     monitored[hash] = MonitorSample(System.currentTimeMillis(), !present)
@@ -1024,7 +1149,7 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
             try {
                 val list = (0 until hashes.size()).mapNotNull { hashes.getString(it)?.lowercase() }
                     .filter { it.length == 40 }.distinct()
-                val best = java.util.concurrent.ConcurrentHashMap<String, IntArray>()
+                val best = ConcurrentHashMap<String, IntArray>()
                 val threads = SCRAPE_TRACKERS.map { (host, port) ->
                     Thread {
                         for ((hash, counts) in scrapeTracker(host, port, list)) {
@@ -1121,18 +1246,6 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
         }
     }
 
-    // Shows why a magnet gets no metadata: no DHT, no peers found, or queued.
-    private fun logMetadataWait(sm: SessionManager, hash: String?, waitedSeconds: Int) {
-        try {
-            val st = hash?.let { sm.find(Sha1Hash.parseHex(it)) }?.status()
-            VegaLog.d(TAG, "Metadata wait ${waitedSeconds}s: state=${st?.state()} peers=${st?.numPeers()} " +
-                "connections=${st?.numConnections()} known=${st?.listPeers()} queue=${st?.queuePosition()} " +
-                "dhtNodes=${sm.dhtNodes()} torrents=${sm.swig().get_torrents().size} sessionPaused=${sm.isPaused}")
-        } catch (e: Exception) {
-            VegaLog.d(TAG, "Metadata wait ${waitedSeconds}s: status unavailable (${e.message})")
-        }
-    }
-
     private fun buildTorrentInfo(th: TorrentHandle): WritableMap {
         val hasMeta = try { th.status().hasMetadata() } catch(e: Exception) { false }
         val infoHash = try { th.infoHash().toHex() } catch(e: Exception) { "" }
@@ -1165,6 +1278,18 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
             } catch(e: Exception) {}
         }
         return result
+    }
+
+    // Shows why a magnet gets no metadata: no DHT, no peers found, or queued.
+    private fun logMetadataWait(sm: SessionManager, hash: String?, waitedSeconds: Int) {
+        try {
+            val st = hash?.let { sm.find(Sha1Hash.parseHex(it)) }?.status()
+            VegaLog.d(TAG, "Metadata wait ${waitedSeconds}s: state=${st?.state()} peers=${st?.numPeers()} " +
+                "connections=${st?.numConnections()} known=${st?.listPeers()} queue=${st?.queuePosition()} " +
+                "dhtNodes=${sm.dhtNodes()} torrents=${sm.swig().get_torrents().size} sessionPaused=${sm.isPaused}")
+        } catch (e: Exception) {
+            VegaLog.d(TAG, "Metadata wait ${waitedSeconds}s: status unavailable (${e.message})")
+        }
     }
 
     private fun mapState(state: TorrentStatus.State): String {

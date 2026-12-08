@@ -1,10 +1,14 @@
 import React from 'react';
-import {FlatList, ScrollView, View} from 'react-native';
+import {FlatList, View} from 'react-native';
 import {isTV} from '../../lib/tv';
+import {SettingsSearchScrollView, useSettingsSearchTarget} from './SettingsSearchTarget';
 import SettingsSection from './SettingsSection';
+import {useSettingsTopBlur} from './SettingsTopBlur';
 import Surface from './Surface';
 import AppText from './Text';
-import {scheduleWhenIdle} from '../../lib/performance/idleWork';
+import {scheduleDeferredRender} from '../../lib/performance/idleWork';
+import {useFloatingTabBarInset} from '../navigation/FloatingTabBarInsetContext';
+import {useThemeBackdrop} from '../../theme/ThemeBackdropContext';
 
 // React.Children does not descend into fragments: flatten them explicitly so
 // platform/conditional groups do not mount a whole section as one list row.
@@ -17,22 +21,35 @@ export const flattenSettingsChildren = (children: React.ReactNode): React.ReactN
 
 // Row and section windowing keeps native controls outside the initial viewport
 // out of the cold mount. TV retains a continuous tree for directional focus.
-const SettingsPage = ({children}: {children: React.ReactNode}) => {
+const SettingsPage = ({children, searchFallback}: {
+  children: React.ReactNode;
+  searchFallback?: Readonly<Record<string, string>>;
+}) => {
+  const ThemeBackdrop = useThemeBackdrop();
+  const searchTarget = useSettingsSearchTarget();
+  const floatingTabBarInset = useFloatingTabBarInset();
+  const {topInset, onScroll: handleTopBlurScroll, blurElement} = useSettingsTopBlur();
   const [ready, setReady] = React.useState(isTV);
   React.useEffect(() => {
-    if (isTV) return;
+    if (isTV || searchTarget) return;
     // Keep native control mounts out of the navigation animation.
-    return scheduleWhenIdle(() => setReady(true), 0, true);
-  }, []);
+    return scheduleDeferredRender(() => setReady(true));
+  }, [searchTarget]);
   const items = flattenSettingsChildren(children);
-  if (isTV) {
+  if (isTV || searchTarget) {
     return (
-      <ScrollView focusable={false} accessible={false}
-        className="h-full w-full bg-m3-background"
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={{paddingBottom: 40, paddingTop: 20}}>
-        <View style={{paddingHorizontal: 20}}>{items}</View>
-      </ScrollView>
+      <View className="flex-1 bg-m3-background">
+        <ThemeBackdrop />
+        <SettingsSearchScrollView searchFallback={searchFallback} focusable={false} accessible={false}
+          className="h-full w-full"
+          showsVerticalScrollIndicator={false}
+          onScroll={handleTopBlurScroll}
+          scrollEventThrottle={16}
+          contentContainerStyle={{paddingBottom: 40 + floatingTabBarInset, paddingTop: 20 + topInset}}>
+          <View style={{paddingHorizontal: 20}}>{items}</View>
+        </SettingsSearchScrollView>
+        {blurElement}
+      </View>
     );
   }
   const rows = items.flatMap<React.ReactNode>(item => {
@@ -54,21 +71,27 @@ const SettingsPage = ({children}: {children: React.ReactNode}) => {
     ];
   });
   return (
-    <FlatList
-      className="flex-1 w-full bg-m3-background"
-      data={ready ? rows : rows.slice(0, 4)}
-      renderItem={({item}) => <>{item}</>}
-      keyExtractor={(item, index) =>
-        React.isValidElement(item) && item.key !== null ? String(item.key) : String(index)
-      }
-      initialNumToRender={4}
-      maxToRenderPerBatch={1}
-      updateCellsBatchingPeriod={50}
-      windowSize={3}
-      removeClippedSubviews={false}
-      showsVerticalScrollIndicator={false}
-      contentContainerStyle={{paddingHorizontal: 20, paddingBottom: 40, paddingTop: 20}}
-    />
+    <View className="flex-1 bg-m3-background">
+      <ThemeBackdrop />
+      <FlatList
+        className="flex-1 w-full"
+        data={ready ? rows : rows.slice(0, 4)}
+        renderItem={({item}) => <>{item}</>}
+        keyExtractor={(item, index) =>
+          React.isValidElement(item) && item.key !== null ? String(item.key) : String(index)
+        }
+        initialNumToRender={4}
+        maxToRenderPerBatch={1}
+        updateCellsBatchingPeriod={50}
+        windowSize={3}
+        removeClippedSubviews={false}
+        showsVerticalScrollIndicator={false}
+        onScroll={handleTopBlurScroll}
+        scrollEventThrottle={16}
+        contentContainerStyle={{paddingHorizontal: 20, paddingBottom: 40 + floatingTabBarInset, paddingTop: 20 + topInset}}
+      />
+      {blurElement}
+    </View>
   );
 };
 export default SettingsPage;

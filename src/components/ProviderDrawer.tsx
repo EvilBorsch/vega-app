@@ -10,7 +10,15 @@ import {isTV} from '../lib/tv';
 import {TVFocusable, TVFocusGuide} from './tv';
 import {useTVFocusBorderColor} from '../lib/tv/useTVFocusBorderColor';
 import ProviderIcon from './ProviderIcon';
+import ProviderAdultBadge from './ProviderAdultBadge';
+import {useBrowsingProvider, useVisibleInstalledProviders} from '../lib/hooks/useVisibleProviders';
 import ReorderableProviderList from './ReorderableProviderList';
+import {useFloatingTabBarInset} from './navigation/FloatingTabBarInsetContext';
+import {BlurView} from 'expo-blur';
+import {StyleSheet as DrawerStyleSheet} from 'react-native';
+import useThemeStore from '../lib/zustand/themeStore';
+import useNavigationPreferencesStore from '../lib/zustand/navigationPreferencesStore';
+import {isLightHex} from '../theme/seeds';
 
 interface ProviderDrawerProps {
   onClose: () => void;
@@ -26,14 +34,19 @@ const ProviderDrawer = ({
   isOpen = true,
   onSelectProvider,
 }: ProviderDrawerProps) => {
-  const provider = useContentStore(state => state.provider);
+  const provider = useBrowsingProvider();
   const setProvider = useContentStore(state => state.setProvider);
-  const installedProviders = useContentStore(state => state.installedProviders);
+  const installedProviders = useVisibleInstalledProviders();
   const hasSelectedProvider = installedProviders.some(
     item => item.value === provider.value,
   );
-  const primary = useM3Colors().primary;
+  const colors = useM3Colors();
+  const blurSetting = useThemeStore(state => state.blurEnabled);
+  const blurStrength = useThemeStore(state => state.blurStrength);
+  const glassTabBar = useNavigationPreferencesStore(state => state.glassTabBar);
+  const primary = colors.primary;
   const insets = useSafeAreaInsets();
+  const floatingTabBarInset = useFloatingTabBarInset();
   const focusBorderColor = useTVFocusBorderColor(primary);
   const mountTimeRef = React.useRef<number>(Date.now());
   const closeRef = React.useRef<View>(null);
@@ -68,16 +81,32 @@ const ProviderDrawer = ({
     return () => sub.remove();
   }, [handleClose, isOpen]);
 
+  const drawerBlur =
+    glassTabBar && blurSetting && blurStrength > 0 && !isTV && !isLightHex(colors.background);
   return (
     <TVFocusGuide
       trapFocusLeft={true}
       trapFocusRight={true}
       trapFocusUp={true}
       trapFocusDown={true}
-      style={{flex: 1, backgroundColor: isTV ? '#121214' : 'rgba(0,0,0,0.85)'}}>
+      style={{
+        flex: 1,
+        backgroundColor: drawerBlur
+          ? `${colors.surfaceContainerLow}${Math.round(255 * (0.9 - blurStrength / 250)).toString(16).padStart(2, '0')}`
+          : colors.surfaceContainerLow,
+      }}>
+      {drawerBlur ? (
+        <BlurView
+          pointerEvents="none"
+          style={DrawerStyleSheet.absoluteFill}
+          tint="systemChromeMaterialDark"
+          intensity={blurStrength}
+          blurMethod="dimezisBlurViewSdk31Plus"
+        />
+      ) : null}
       <View
         style={{
-          borderBottomColor: 'rgba(255,255,255,0.1)',
+          borderBottomColor: colors.outlineVariant,
           borderBottomWidth: 1,
           flexDirection: 'row',
           justifyContent: 'space-between',
@@ -87,8 +116,16 @@ const ProviderDrawer = ({
           paddingTop: isTV ? 28 : insets.top + 12,
         }}>
         <View>
-          <Text className="text-white text-2xl font-bold">Select Provider</Text>
-          <Text className="text-gray-400 mt-1 text-sm">Content source</Text>
+          <Text
+            className="text-2xl font-bold"
+            style={{color: colors.onSurface}}>
+            Select Provider
+          </Text>
+          <Text
+            className="mt-1 text-sm"
+            style={{color: colors.onSurfaceVariant}}>
+            Content source
+          </Text>
         </View>
         {isTV ? (
           <TVFocusable
@@ -104,13 +141,13 @@ const ProviderDrawer = ({
             focusBorderColor={focusBorderColor}
             style={{
               alignItems: 'center',
-              backgroundColor: 'rgba(255, 255, 255, 0.08)',
+              backgroundColor: colors.surfaceContainerHigh,
               borderRadius: 20,
               height: 40,
               justifyContent: 'center',
               width: 40,
             }}>
-            <MaterialIcons name="close" size={24} color="#FFFFFF" />
+            <MaterialIcons name="close" size={24} color={colors.onSurface} />
           </TVFocusable>
         ) : null}
       </View>
@@ -124,7 +161,8 @@ const ProviderDrawer = ({
         style={{flex: 1}}>
         <ScrollView
           showsVerticalScrollIndicator={false}
-          className="flex-1 px-2">
+          className="flex-1 px-2"
+          contentContainerStyle={{paddingBottom: Math.max(64, floatingTabBarInset)}}>
           {/* TV keeps a plain list: rows are picked with the remote. */}
           {isTV &&
             installedProviders.map((item, index) => {
@@ -148,8 +186,8 @@ const ProviderDrawer = ({
                   style={{
                     alignItems: 'center',
                     backgroundColor: isSelected
-                      ? 'rgba(255, 255, 255, 0.15)'
-                      : 'rgba(255, 255, 255, 0.04)',
+                      ? colors.secondaryContainer
+                      : colors.surfaceContainer,
                     borderRadius: 12,
                     flexDirection: 'row',
                     justifyContent: 'space-between',
@@ -165,19 +203,26 @@ const ProviderDrawer = ({
                           uri={item.icon}
                           name={item.display_name}
                           size={24}
-                          background="rgba(255, 255, 255, 0.08)"
-                          color={focused || isSelected ? primary : '#888'}
+                          background={colors.surfaceContainerHigh}
+                          color={
+                            focused || isSelected
+                              ? colors.onSecondaryContainer
+                              : colors.onSurfaceVariant
+                          }
                         />
                         <Text
                           style={{
                             color:
-                              focused || isSelected ? '#FFFFFF' : '#B0B0B0',
+                              focused || isSelected
+                                ? colors.onSecondaryContainer
+                                : colors.onSurface,
                             fontSize: 16.5,
                             fontWeight: focused || isSelected ? '700' : '500',
                             marginLeft: 10,
                           }}>
                           {item.display_name}
                         </Text>
+                        {item.adult === true && <ProviderAdultBadge />}
                       </View>
                       {isSelected && (
                         <MaterialIcons name="check" size={22} color={primary} />
@@ -195,7 +240,6 @@ const ProviderDrawer = ({
               onSelect={handleSelectProvider}
             />
           )}
-          <View className="h-16" />
         </ScrollView>
       </TVFocusGuide>
     </TVFocusGuide>

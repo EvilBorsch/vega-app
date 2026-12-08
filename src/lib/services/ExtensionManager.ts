@@ -1,4 +1,9 @@
 import {ProviderVersionMismatchError, validateProviderModuleVersion, validateProviderModuleSet} from './providerVersion';
+import {
+  isLocalFileSourceUrl,
+  readLocalBundledManifest,
+  readLocalBundledModules,
+} from './localProviderBundle';
 import axios from 'axios';
 import {
   extensionStorage,
@@ -201,6 +206,13 @@ export class ExtensionManager {
     }
 
     try {
+      if (!this.testMode && isLocalFileSourceUrl(activeSource.url)) {
+        const localProviders = await readLocalBundledManifest(activeSource.author);
+        extensionStorage.setManifestCache(localProviders, activeSource.author);
+        extensionStorage.setAvailableProviders(activeSource.author, localProviders);
+        return localProviders;
+      }
+
       // Check cache first
       if (
         !shouldForce &&
@@ -250,6 +262,7 @@ export class ExtensionManager {
           value: item.value,
           display_name: item.display_name,
           disabled: item.disabled || false,
+          adult: item.adult === true,
           source: {author: activeSource.author, url: activeSource.url},
           version: item.version,
           icon: item.icon || '',
@@ -295,6 +308,21 @@ export class ExtensionManager {
       return this.downloadTestProviderModule(providerValue);
     }
     try {
+      const localBundled = await readLocalBundledModules(
+        sourceAuthor,
+        providerValue,
+        version,
+      );
+      if (localBundled) {
+        if (cacheResult) extensionStorage.cacheProviderModules(localBundled);
+        return localBundled;
+      }
+      if (isLocalFileSourceUrl(sourceUrl)) {
+        throw new Error(
+          `Local provider files for ${providerValue} v${version} were not found. Re-import the JSON file.`,
+        );
+      }
+
       const requiredFiles = ['posts', 'meta', 'stream', 'catalog'];
       const optionalFiles = ['episodes', 'settings'];
       const allFiles = [...requiredFiles, ...optionalFiles];

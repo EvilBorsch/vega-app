@@ -1,5 +1,6 @@
 import {normalizePlayerControlStyle, PlayerControlStyle} from '../player/controlStyle';
 import {mainStorage} from './StorageService';
+import {SettingsKeys} from './settingsKeys';
 import {normalizePlayerControlLayout, PlayerControlLayout, PlayerControlId, PLAYER_CONTROL_IDS} from '../player/controlLayout';
 import {
   DownloadLocationConfig,
@@ -7,110 +8,19 @@ import {
   parseDownloadLocation,
   serializeDownloadLocation,
 } from '../downloadLocation';
+import {
+  type BackgroundPresetId,
+  isValidBackgroundPresetId,
+} from '../../theme/backgrounds';
+
+export {SettingsKeys};
 
 /**
  * Storage keys for settings
  */
 export type VerificationWindowPolicy = 'ask' | 'allow' | 'block';
-
-export enum SettingsKeys {
-  // UI preferences
-  PRIMARY_COLOR = 'primaryColor',
-  IS_CUSTOM_THEME = 'isCustomTheme',
-  SHOW_TAB_BAR_LABELS = 'showTabBarLabels',
-  HIDE_DOWNLOADS_TAB = 'hideDownloadsTab',
-  SHOW_CONTINUE_WATCHING = 'showContinueWatching',
-  CUSTOM_COLOR = 'customColor',
-  ACCENT_SOURCE = 'accentSource',
-  LAUNCHER_ICON = 'launcherIcon',
-  DYNAMIC_INFO_ACCENT = 'dynamicInfoAccent',
-  // Feedback settings
-  HAPTIC_FEEDBACK = 'hapticFeedback',
-  NOTIFICATIONS_ENABLED = 'notificationsEnabled',
-
-  // Update settings
-  AUTO_CHECK_UPDATE = 'autoCheckUpdate',
-  AUTO_DOWNLOAD = 'autoDownload',
-  AUTO_UPDATE_PROVIDERS = 'autoUpdateProviders',
-  VERIFICATION_WINDOWS = 'verificationWindows',
-
-  // Player settings
-  OPEN_VIDEOS_FROM_OTHER_APPS = 'openVideosFromOtherApps',
-  SHOW_MEDIA_CONTROLS = 'showMediaControls',
-  SHOW_HAMBURGER_MENU = 'showHamburgerMenu',
-  HIDE_SEEK_BUTTONS = 'hideSeekButtons',
-  SHOW_PLAYER_EPISODE_SIDEBAR = 'showPlayerEpisodeSidebar',
-  AUTO_PLAY_NEXT_EPISODE = 'autoPlayNextEpisode',
-  SHOW_SLEEP_TIMER = 'showSleepTimer',
-  AMBIENT_VIDEO = 'ambientVideo',
-  AMBIENT_INTENSITY = 'ambientIntensity',
-  AMBIENT_SPREAD = 'ambientSpread',
-  AMBIENT_RESPONSE = 'ambientResponseMs',
-  ENABLE_2X_GESTURE = 'enable2xGesture',
-  ENABLE_SWIPE_GESTURE = 'enableSwipeGesture',
-  ENABLE_VOLUME_BOOST = 'enableVolumeBoost',
-  FORWARD_BUFFER_MB = 'forwardBufferMB',
-  BACK_BUFFER_MB = 'backBufferMB',
-  SEEK_INTERVAL = 'seekInterval',
-  PLAYBACK_SPEED = 'playbackSpeed',
-  DEFAULT_RESIZE_MODE = 'defaultResizeMode',
-  PLAYER_CONTROL_LAYOUT = 'playerControlLayout',
-  PLAYER_CONTROL_STYLE = 'playerControlStyle',
-  HIDDEN_PLAYER_CONTROLS = 'hiddenPlayerControls',
-
-  // Quality settings
-  EXCLUDED_QUALITIES = 'excludedQualities',
-
-  // Provider list order picked in the provider drawer
-  PROVIDER_ORDER = 'providerOrder',
-
-  // Download settings
-  DOWNLOAD_LOCATION = 'downloadLocation',
-  DOWNLOAD_CONCURRENCY = 'downloadConcurrency',
-  AUTO_DOWNLOAD_SERVER_FALLBACK = 'autoDownloadServerFallback',
-  DOWNLOAD_CONNECTIONS = 'downloadConnections',
-  PARALLEL_STREAMING = 'parallelStreaming',
-
-  // Subtitle settings
-  SUBTITLE_FONT_SIZE = 'subtitleFontSize',
-  SUBTITLE_OPACITY = 'subtitleOpacity',
-  SUBTITLE_TEXT_OPACITY = 'subtitleTextOpacity',
-  SUBTITLE_BOTTOM_PADDING = 'subtitleBottomPadding',
-  SUBTITLE_TEXT_COLOR = 'subtitleTextColor',
-  SUBTITLE_FONT_FAMILY = 'subtitleFontFamily',
-  SUBTITLE_EDGE_TYPE = 'subtitleEdgeType',
-  SUBTITLE_EDGE_COLOR = 'subtitleEdgeColor',
-  SUBTITLE_OUTLINE_WIDTH = 'subtitleOutlineWidth',
-
-  LIST_VIEW_TYPE = 'viewType',
-
-  // Telemetry (privacy)
-  TELEMETRY_OPT_IN = 'telemetryOptIn',
-
-  // Metadata services
-  TMDB_API_KEY = 'tmdbApiKey',
-  TMDB_API_KEY_REVISION = 'tmdbApiKeyRevision',
-
-  // DNS over HTTPS
-  DOH_ENABLED = 'dohEnabled',
-  DOH_PROVIDER = 'dohProvider',
-  DOH_CUSTOM_URL = 'dohCustomUrl',
-
-  // Cloudflare WARP
-  WARP_ENABLED = 'warpEnabled',
-
-  // ByeDPI Anti-DPI
-  BYEDPI_ENABLED = 'byedpiEnabled',
-  BYEDPI_CMD_ARGS = 'byedpiCmdArgs',
-
-  // Webview
-  SKIP_IN_APP_WEBVIEW = 'skipInAppWebview',
-
-  // Remote Playback
-  ALWAYS_CAST_MODE = 'alwaysCastMode',
-  ASK_LOCAL_FILE_FIRST = 'askLocalFileFirst',
-  TORRENT_FULL_DOWNLOAD = 'torrentFullDownload',
-}
+export type UpdateChannel = 'stable' | 'beta' | 'internal';
+export type ThemeMode = 'system' | 'dark' | 'light';
 
 /**
  * Settings storage manager
@@ -235,6 +145,14 @@ export class SettingsStorage {
     mainStorage.setBool(SettingsKeys.TORRENT_FULL_DOWNLOAD, enabled);
   }
 
+  isSyncEnabled(): boolean {
+    return mainStorage.getBool(SettingsKeys.SYNC_ENABLED, true);
+  }
+
+  setSyncEnabled(enabled: boolean): void {
+    mainStorage.setBool(SettingsKeys.SYNC_ENABLED, enabled);
+  }
+
   // Theme settings
   getPrimaryColor(): string {
     return mainStorage.getString(SettingsKeys.PRIMARY_COLOR) || '#FFFFFF';
@@ -242,6 +160,26 @@ export class SettingsStorage {
 
   setPrimaryColor(color: string): void {
     mainStorage.setString(SettingsKeys.PRIMARY_COLOR, color);
+  }
+
+  getThemeMode(): ThemeMode {
+    const mode = mainStorage.getString(SettingsKeys.THEME_MODE);
+    return mode === 'system' || mode === 'light' || mode === 'dark'
+      ? mode
+      : 'dark';
+  }
+
+  setThemeMode(mode: ThemeMode): void {
+    mainStorage.setString(SettingsKeys.THEME_MODE, mode);
+  }
+
+  getBackgroundStyle(): BackgroundPresetId {
+    const value = mainStorage.getString(SettingsKeys.THEME_BACKGROUND);
+    return isValidBackgroundPresetId(value) ? value : 'default';
+  }
+
+  setBackgroundStyle(style: BackgroundPresetId): void {
+    mainStorage.setString(SettingsKeys.THEME_BACKGROUND, style);
   }
 
   isCustomTheme(): boolean {
@@ -307,6 +245,25 @@ export class SettingsStorage {
     mainStorage.setBool(SettingsKeys.SHOW_TAB_BAR_LABELS, show);
   }
 
+  isGlassTabBarEnabled(): boolean {
+    return mainStorage.getBool(SettingsKeys.GLASS_TAB_BAR, true);
+  }
+
+  setGlassTabBarEnabled(enabled: boolean): void {
+    mainStorage.setBool(SettingsKeys.GLASS_TAB_BAR, enabled);
+  }
+
+  hideGlassTabBarInSubpages(): boolean {
+    return mainStorage.getBool(
+      SettingsKeys.HIDE_GLASS_TAB_BAR_IN_SUBPAGES,
+      true,
+    );
+  }
+
+  setHideGlassTabBarInSubpages(hide: boolean): void {
+    mainStorage.setBool(SettingsKeys.HIDE_GLASS_TAB_BAR_IN_SUBPAGES, hide);
+  }
+
   hideDownloadsTab(): boolean {
     return mainStorage.getBool(SettingsKeys.HIDE_DOWNLOADS_TAB, false);
   }
@@ -324,6 +281,52 @@ export class SettingsStorage {
     mainStorage.setBool(SettingsKeys.SHOW_CONTINUE_WATCHING, show);
   }
 
+  showHeroLibraryButton(): boolean {
+    return mainStorage.getBool(SettingsKeys.SHOW_HERO_LIBRARY_BUTTON, false);
+  }
+
+  hideAdultProviders(): boolean {
+    return mainStorage.getBool(SettingsKeys.HIDE_ADULT_PROVIDERS, false);
+  }
+
+  setHideAdultProviders(hide: boolean): void {
+    mainStorage.setBool(SettingsKeys.HIDE_ADULT_PROVIDERS, hide);
+  }
+
+  hideAdultFromContinueWatching(): boolean {
+    return mainStorage.getBool(
+      SettingsKeys.HIDE_ADULT_FROM_CONTINUE_WATCHING,
+      true,
+    );
+  }
+
+  setHideAdultFromContinueWatching(hide: boolean): void {
+    mainStorage.setBool(SettingsKeys.HIDE_ADULT_FROM_CONTINUE_WATCHING, hide);
+  }
+
+  setShowHeroLibraryButton(show: boolean): void {
+    mainStorage.setBool(SettingsKeys.SHOW_HERO_LIBRARY_BUTTON, show);
+  }
+
+  isHoldPreviewEnabled(): boolean {
+    return mainStorage.getBool(SettingsKeys.HOLD_PREVIEW_ENABLED, true);
+  }
+
+  setHoldPreviewEnabled(enabled: boolean): void {
+    mainStorage.setBool(SettingsKeys.HOLD_PREVIEW_ENABLED, enabled);
+  }
+
+  isHoldPreviewOnlyWhileHolding(): boolean {
+    return mainStorage.getBool(
+      SettingsKeys.HOLD_PREVIEW_ONLY_WHILE_HOLDING,
+      false,
+    );
+  }
+
+  setHoldPreviewOnlyWhileHolding(enabled: boolean): void {
+    mainStorage.setBool(SettingsKeys.HOLD_PREVIEW_ONLY_WHILE_HOLDING, enabled);
+  }
+
   isHapticFeedbackEnabled(): boolean {
     return mainStorage.getBool(SettingsKeys.HAPTIC_FEEDBACK, true);
   }
@@ -339,7 +342,35 @@ export class SettingsStorage {
     mainStorage.setBool(SettingsKeys.NOTIFICATIONS_ENABLED, enabled);
   }
 
+  getSettingsSearchHistory(): string[] {
+    return mainStorage.getArray<string>(SettingsKeys.SETTINGS_SEARCH_HISTORY) ?? [];
+  }
+
+  setSettingsSearchHistory(history: string[]): void {
+    mainStorage.setArray(SettingsKeys.SETTINGS_SEARCH_HISTORY, history);
+  }
+
   // Update settings
+  getUpdateChannel(): UpdateChannel {
+    const channel = mainStorage.getString(SettingsKeys.UPDATE_CHANNEL);
+    if (channel === 'beta' || channel === 'internal') {
+      return channel;
+    }
+    return 'stable';
+  }
+
+  setUpdateChannel(channel: UpdateChannel): void {
+    mainStorage.setString(SettingsKeys.UPDATE_CHANNEL, channel);
+  }
+
+  isInternalChannelUnlocked(): boolean {
+    return mainStorage.getBool(SettingsKeys.INTERNAL_CHANNEL_UNLOCKED, false);
+  }
+
+  setInternalChannelUnlocked(unlocked: boolean): void {
+    mainStorage.setBool(SettingsKeys.INTERNAL_CHANNEL_UNLOCKED, unlocked);
+  }
+
   isAutoCheckUpdateEnabled(): boolean {
     return mainStorage.getBool(SettingsKeys.AUTO_CHECK_UPDATE, true);
   }
@@ -357,11 +388,27 @@ export class SettingsStorage {
   }
 
   isAutoDownloadEnabled(): boolean {
-    return mainStorage.getBool(SettingsKeys.AUTO_DOWNLOAD, false);
+    return mainStorage.getBool(SettingsKeys.AUTO_DOWNLOAD, true);
   }
 
   setAutoDownloadEnabled(enabled: boolean): void {
     mainStorage.setBool(SettingsKeys.AUTO_DOWNLOAD, enabled);
+  }
+
+  isOtaUpdatesEnabled(): boolean {
+    return mainStorage.getBool(SettingsKeys.OTA_UPDATES_ENABLED, true);
+  }
+
+  setOtaUpdatesEnabled(enabled: boolean): void {
+    mainStorage.setBool(SettingsKeys.OTA_UPDATES_ENABLED, enabled);
+  }
+
+  getOtaDismissedId(): string | undefined {
+    return mainStorage.getString(SettingsKeys.OTA_DISMISSED_ID) || undefined;
+  }
+
+  setOtaDismissedId(id: string | undefined): void {
+    mainStorage.setString(SettingsKeys.OTA_DISMISSED_ID, id ?? '');
   }
 
   // Player settings
@@ -413,6 +460,16 @@ export class SettingsStorage {
     mainStorage.setBool(SettingsKeys.AMBIENT_VIDEO, enabled);
   }
 
+  /** Percent of an episode after which it counts as watched (50-95). */
+  getWatchedPercent(): number {
+    const value = mainStorage.getNumber(SettingsKeys.WATCHED_PERCENT);
+    return typeof value === 'number' && Number.isFinite(value) ? Math.max(50, Math.min(95, Math.round(value))) : 85;
+  }
+
+  setWatchedPercent(value: number): void {
+    if (Number.isFinite(value)) mainStorage.setNumber(SettingsKeys.WATCHED_PERCENT, Math.max(50, Math.min(95, Math.round(value))));
+  }
+
   getAmbientIntensity(): number {
     const value = mainStorage.getNumber(SettingsKeys.AMBIENT_INTENSITY);
     return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0.35;
@@ -446,6 +503,14 @@ export class SettingsStorage {
 
   setShowSleepTimer(show: boolean): void {
     mainStorage.setBool(SettingsKeys.SHOW_SLEEP_TIMER, show);
+  }
+
+  isShowTimeRemaining(): boolean {
+    return mainStorage.getBool(SettingsKeys.SHOW_TIME_REMAINING, false);
+  }
+
+  setShowTimeRemaining(show: boolean): void {
+    mainStorage.setBool(SettingsKeys.SHOW_TIME_REMAINING, show);
   }
 
   isEnable2xGestureEnabled(): boolean {
@@ -584,14 +649,33 @@ export class SettingsStorage {
     }
   }
 
+  getPlayerManualOrientation(): 'portrait_up' | 'landscape' {
+    return mainStorage.getString(SettingsKeys.PLAYER_MANUAL_ORIENTATION) === 'portrait_up'
+      ? 'portrait_up'
+      : 'landscape';
+  }
+
+  setPlayerManualOrientation(orientation: 'portrait_up' | 'landscape'): void {
+    mainStorage.setString(SettingsKeys.PLAYER_MANUAL_ORIENTATION, orientation);
+  }
+
+  isPlayerAutoRotateEnabled(): boolean {
+    return mainStorage.getBool(SettingsKeys.PLAYER_AUTO_ROTATE, false);
+  }
+
+  setPlayerAutoRotateEnabled(enabled: boolean): void {
+    mainStorage.setBool(SettingsKeys.PLAYER_AUTO_ROTATE, enabled);
+  }
+
   getHiddenPlayerControls(): PlayerControlId[] {
     const saved = mainStorage.getArray<string>(SettingsKeys.HIDDEN_PLAYER_CONTROLS) || [];
     const hidden = new Set<PlayerControlId>((Array.isArray(saved) ? saved : []).filter(id =>
-      PLAYER_CONTROL_IDS.includes(id as PlayerControlId) && id !== 'sleep' && id !== 'episodes',
+      PLAYER_CONTROL_IDS.includes(id as PlayerControlId) && id !== 'sleep' && id !== 'episodes' && id !== 'rotate',
     ) as PlayerControlId[]);
     // Preserve the legacy visibility keys used by existing backups and Arrange.
     if (!this.showSleepTimer()) hidden.add('sleep');
     if (!this.showPlayerEpisodeSidebar()) hidden.add('episodes');
+    if (!mainStorage.getBool(SettingsKeys.SHOW_PLAYER_ROTATE, false)) hidden.add('rotate');
     return [...hidden];
   }
 
@@ -599,7 +683,10 @@ export class SettingsStorage {
     const ids = new Set(hidden.filter(id => PLAYER_CONTROL_IDS.includes(id)));
     this.setShowSleepTimer(!ids.has('sleep'));
     this.setShowPlayerEpisodeSidebar(!ids.has('episodes'));
-    mainStorage.setArray(SettingsKeys.HIDDEN_PLAYER_CONTROLS, [...ids].filter(id => id !== 'sleep' && id !== 'episodes'));
+    mainStorage.setBool(SettingsKeys.SHOW_PLAYER_ROTATE, !ids.has('rotate'));
+    mainStorage.setArray(SettingsKeys.HIDDEN_PLAYER_CONTROLS, [...ids].filter(id =>
+      id !== 'sleep' && id !== 'episodes' && id !== 'rotate',
+    ));
   }
 
   setPlayerControlLayout(layout: PlayerControlLayout): void {
@@ -838,6 +925,22 @@ export class SettingsStorage {
     mainStorage.setString(SettingsKeys.DOH_CUSTOM_URL, url);
   }
 
+  isWebViewProxyEnabled(): boolean {
+    return mainStorage.getBool(SettingsKeys.WEBVIEW_PROXY_ENABLED, true);
+  }
+
+  setWebViewProxyEnabled(enabled: boolean): void {
+    mainStorage.setBool(SettingsKeys.WEBVIEW_PROXY_ENABLED, enabled);
+  }
+
+  isExternalPlayerProxyEnabled(): boolean {
+    return mainStorage.getBool(SettingsKeys.EXTERNAL_PLAYER_PROXY_ENABLED, true);
+  }
+
+  setExternalPlayerProxyEnabled(enabled: boolean): void {
+    mainStorage.setBool(SettingsKeys.EXTERNAL_PLAYER_PROXY_ENABLED, enabled);
+  }
+
   // Cloudflare WARP
   isWarpEnabled(): boolean {
     return mainStorage.getBool(SettingsKeys.WARP_ENABLED, false);
@@ -871,6 +974,14 @@ export class SettingsStorage {
 
   setSkipInAppWebview(skip: boolean): void {
     mainStorage.setBool(SettingsKeys.SKIP_IN_APP_WEBVIEW, skip);
+  }
+
+  isExternalPlayerFallbackEnabled(): boolean {
+    return mainStorage.getBool(SettingsKeys.EXTERNAL_PLAYER_FALLBACK, false);
+  }
+
+  setExternalPlayerFallbackEnabled(enabled: boolean): void {
+    mainStorage.setBool(SettingsKeys.EXTERNAL_PLAYER_FALLBACK, enabled);
   }
 }
 

@@ -1,7 +1,9 @@
+import {SettingsSearchAnchor} from '../../../components/ui/SettingsSearchTarget';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import {useFocusEffect} from '@react-navigation/native';
 import React, {useCallback, useState} from 'react';
-import {Pressable, TextInput, ToastAndroid, View} from 'react-native';
+import {Pressable, TextInput, View} from 'react-native';
+import {Toast} from '../../../platform/feedback';
 import AppText from '../../../components/ui/Text';
 import SettingsSection from '../../../components/ui/SettingsSection';
 import {settingsStorage} from '../../../lib/storage';
@@ -42,14 +44,14 @@ const TmdbApiKeyPreference = ({draft}: {draft?: {
     settingsStorage.setTmdbApiKey(keyToSave);
     setInputKey(keyToSave);
     setSavedKey(keyToSave);
-    ToastAndroid.show('Custom TMDB API key saved', ToastAndroid.SHORT);
+    Toast.show('Custom TMDB API key saved', Toast.SHORT);
   };
 
   const clearKey = () => {
     settingsStorage.setTmdbApiKey('');
     setInputKey('');
     setSavedKey('');
-    ToastAndroid.show('Using bundled default key', ToastAndroid.SHORT);
+    Toast.show('Using bundled default key', Toast.SHORT);
   };
 
   const handleBlur = () => {
@@ -61,9 +63,11 @@ const TmdbApiKeyPreference = ({draft}: {draft?: {
   return (
     <SettingsSection title="Metadata">
       <View style={{padding: 16}}>
-        <AppText role="bodyLarge" style={{color: colors.onSurface}}>
-          Custom TMDB API key
-        </AppText>
+        <SettingsSearchAnchor label="Custom TMDB API key">
+          <AppText role="bodyLarge" style={{color: colors.onSurface}}>
+            Custom TMDB API key
+          </AppText>
+        </SettingsSearchAnchor>
         <AppText
           role="bodySmall"
           style={{

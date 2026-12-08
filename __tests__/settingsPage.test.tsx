@@ -1,24 +1,50 @@
 import React, {useEffect, useState} from 'react';
 import renderer, {act} from 'react-test-renderer';
 import {FlatList, TextInput, View} from 'react-native';
+import {NavigationRouteContext} from '@react-navigation/native';
+import {SettingsSearchAnchor} from '../src/components/ui/SettingsSearchTarget';
 import SettingsPage, {flattenSettingsChildren} from '../src/components/ui/SettingsPage';
 import SettingsSection from '../src/components/ui/SettingsSection';
 import TmdbApiKeyPreference from '../src/screens/settings/components/TmdbApiKeyPreference';
+import {searchSettings} from '../src/screens/settings/settingsSearch';
 
 let mockIdle: (() => void) | undefined;
 const mockCancel = jest.fn();
 jest.mock('../src/lib/performance/idleWork', () => ({
-  scheduleWhenIdle: (run: () => void) => { mockIdle = run; return mockCancel; },
+  scheduleDeferredRender: (run: () => void) => { mockIdle = run; return mockCancel; },
 }));
 
 jest.mock('../src/lib/tv', () => ({isTV: false}));
-jest.mock('@react-navigation/native', () => ({useFocusEffect: (effect: any) => require('react').useEffect(effect, [effect])}));
+jest.mock('@react-navigation/native', () => ({
+  NavigationRouteContext: require('react').createContext(undefined),
+  useFocusEffect: (effect: any) => require('react').useEffect(effect, [effect]),
+}));
 jest.mock('../src/lib/storage', () => ({settingsStorage: {getTmdbApiKey: () => '', setTmdbApiKey: jest.fn()}}));
-jest.mock('../src/theme/M3PaletteContext', () => ({useM3Colors: () => ({})}));
+jest.mock('../src/theme/M3PaletteContext', () => ({useM3Colors: () => ({secondaryContainer: '#354862'})}));
 jest.mock('../src/components/ui/Text', () => require('react-native').Text);
 jest.mock('../src/components/ui/SettingsSection', () => ({children}: any) => children);
 jest.mock('../src/components/tv', () => ({TVFocusable: require('react-native').View}));
 jest.mock('@expo/vector-icons/MaterialCommunityIcons', () => 'Icon');
+
+it.each([
+  'Bottom bar style',
+  'Hide glass bar on subpages',
+  'Tab bar labels',
+  'Hide downloads tab',
+  'Hamburger menu',
+  'Continue watching',
+])('routes the %s search result to Appearance', label => {
+  expect(searchSettings(label, {isTV: false, isPlayStore: false})).toContainEqual(
+    expect.objectContaining({label, page: 'Appearance', route: 'Appearance'}),
+  );
+});
+
+it.each(['Bottom bar style', 'Hide glass bar on subpages'])(
+  'keeps %s out of TV search results',
+  label => {
+    expect(searchSettings(label, {isTV: true, isPlayStore: false})).toEqual([]);
+  },
+);
 
 it('does not mount offscreen sections during the initial phone render', () => {
   const mounted: number[] = [];
@@ -94,4 +120,35 @@ it('mounts only the initial rows during navigation and expands after idle work i
   expect(list().props.data).toHaveLength(11);
   act(() => tree.unmount());
   expect(mockCancel).toHaveBeenCalled();
+});
+
+it('mounts and highlights a search destination outside the initial list window', () => {
+  let tree!: renderer.ReactTestRenderer;
+  act(() => {
+    tree = renderer.create(
+      <NavigationRouteContext.Provider value={{key: 'preferences', name: 'Preferences', params: {setting: 'Target'}}}>
+        <SettingsPage>
+          {Array.from({length: 10}, (_, index) => <View key={index} />)}
+          <SettingsSearchAnchor label="Target">
+            <View testID="target-setting" />
+          </SettingsSearchAnchor>
+        </SettingsPage>
+      </NavigationRouteContext.Provider>,
+    );
+  });
+  // The row flashes once through an overlay instead of keeping a background.
+  const flash = tree.root.findAllByProps({testID: 'settings-search-flash'});
+  expect(flash.length).toBeGreaterThan(0);
+  // No colored node wraps the row, so nothing stays highlighted after the flash.
+  const colored = tree.root.findAllByType(View).filter(node => {
+    const style = Array.isArray(node.props.style)
+      ? Object.assign({}, ...node.props.style)
+      : node.props.style;
+    return style?.backgroundColor === '#354862';
+  });
+  for (const node of colored) {
+    expect(node.findAllByProps({testID: 'target-setting'})).toHaveLength(0);
+  }
+  expect(tree.root.findByProps({testID: 'target-setting'})).toBeDefined();
+  act(() => tree.unmount());
 });

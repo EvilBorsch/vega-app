@@ -1,17 +1,19 @@
+import {SettingsSearchAnchor} from '../../components/ui/SettingsSearchTarget';
+import {isExcludedQuality} from '../../lib/streamQuality';
+import ExternalAppPreference from './components/ExternalAppPreference';
 import RNReactNativeHapticFeedback from 'react-native-haptic-feedback';
 import Surface from '../../components/ui/Surface';
 import {useFocusEffect} from '@react-navigation/native';
 import {
   View,
-  ToastAndroid,
   BackHandler,
 } from 'react-native';
 import React, {useState, useCallback} from 'react';
 import {settingsStorage} from '../../lib/storage';
-import {updateProvidersService} from '../../lib/services/UpdateProviders';
-import Constants from 'expo-constants';
-import DownloadLocationPreference from './components/DownloadLocationPreference';
 import useNavigationPreferencesStore from '../../lib/zustand/navigationPreferencesStore';
+import {updateProvidersService} from '../../lib/services/UpdateProviders';
+import {getEmbeddedAppExtra} from '../../lib/appBuildConfig';
+import DownloadLocationPreference from './components/DownloadLocationPreference';
 import DownloadConcurrencyPreference from './components/DownloadConcurrencyPreference';
 import VerificationWindowPreference from './components/VerificationWindowPreference';
 import TmdbApiKeyPreference from './components/TmdbApiKeyPreference';
@@ -49,9 +51,17 @@ const applyTelemetryOptIn = async (next: boolean) => {
 
 const Preferences = ({navigation}: any) => {
   const hasFirebase =
-    Boolean(Constants?.expoConfig?.extra?.hasFirebase) &&
+    Boolean(getEmbeddedAppExtra().hasFirebase) &&
     isFirebaseNativeReady();
   const colors = useM3Colors();
+  const hideAdultProviders = useNavigationPreferencesStore(state => state.hideAdultProviders);
+  const setHideAdultProviders = useNavigationPreferencesStore(state => state.setHideAdultProviders);
+  const hideAdultFromContinueWatching = useNavigationPreferencesStore(
+    state => state.hideAdultFromContinueWatching,
+  );
+  const setHideAdultFromContinueWatching = useNavigationPreferencesStore(
+    state => state.setHideAdultFromContinueWatching,
+  );
 
   // Register only while this screen is focused. A hidden screen in a
   // mounted tab or stack must not swallow back presses.
@@ -78,28 +88,29 @@ const Preferences = ({navigation}: any) => {
   useFocusEffect(useCallback(() => {
     setTmdbInputKey(settingsStorage.getTmdbApiKey());
   }, []));
-  const [disableDrawer, setDisableDrawer] = useState(
-    () => settingsStorage.getBool('disableDrawer') || false,
+  const disableDrawer = useNavigationPreferencesStore(
+    state => state.disableDrawer,
   );
-
-  const [showHamburgerMenu, setShowHamburgerMenu] = useState<boolean>(() =>
-    settingsStorage.showHamburgerMenu(),
+  const setDisableDrawer = useNavigationPreferencesStore(
+    state => state.setDisableDrawer,
   );
-
-  const [showTabBarLables, setShowTabBarLables] = useState<boolean>(() =>
-    settingsStorage.showTabBarLabels(),
+  const showHeroLibraryButton = useNavigationPreferencesStore(
+    state => state.showHeroLibraryButton,
   );
-  const hideDownloadsTab = useNavigationPreferencesStore(
-    state => state.hideDownloadsTab,
+  const setShowHeroLibraryButton = useNavigationPreferencesStore(
+    state => state.setShowHeroLibraryButton,
   );
-  const setHideDownloadsTab = useNavigationPreferencesStore(
-    state => state.setHideDownloadsTab,
+  const holdPreviewEnabled = useNavigationPreferencesStore(
+    state => state.holdPreviewEnabled,
   );
-  const showContinueWatching = useNavigationPreferencesStore(
-    state => state.showContinueWatching,
+  const setHoldPreviewEnabled = useNavigationPreferencesStore(
+    state => state.setHoldPreviewEnabled,
   );
-  const setShowContinueWatching = useNavigationPreferencesStore(
-    state => state.setShowContinueWatching,
+  const holdPreviewOnlyWhileHolding = useNavigationPreferencesStore(
+    state => state.holdPreviewOnlyWhileHolding,
+  );
+  const setHoldPreviewOnlyWhileHolding = useNavigationPreferencesStore(
+    state => state.setHoldPreviewOnlyWhileHolding,
   );
 
   const [hapticFeedback, setHapticFeedback] = useState(() =>
@@ -164,6 +175,18 @@ const Preferences = ({navigation}: any) => {
           </AppText>
 
           <SettingsSection title="Providers">
+            <SettingsSwitchRow
+              title="Hide NSFW providers"
+              description="Hide providers marked NSFW from browsing and Provider Manager"
+              value={hideAdultProviders}
+              onValueChange={setHideAdultProviders}
+            />
+            <SettingsSwitchRow
+              title="Hide NSFW from Continue Watching"
+              description="Keep NSFW providers out of Continue Watching and watch history"
+              value={hideAdultFromContinueWatching}
+              onValueChange={setHideAdultFromContinueWatching}
+            />
             <SettingsSwitchRow title="Auto update providers"
               description="Install provider updates automatically. Turn off to review and install updates manually in Extensions."
               value={providerAutoUpdates} onValueChange={next => {
@@ -184,44 +207,30 @@ const Preferences = ({navigation}: any) => {
               }}
             />
             <SettingsSwitchRow
-              title="Tab bar labels"
-              description="Show destination names below navigation icons"
-              value={showTabBarLables}
-              onValueChange={next => {
-                settingsStorage.setShowTabBarLabels(next);
-                setShowTabBarLables(next);
-                ToastAndroid.show(
-                  'Restart App to Apply Changes',
-                  ToastAndroid.SHORT,
-                );
-              }}
+              title="Hold to preview"
+              description="Hold a title on Home or Search to preview its video or GIF"
+              value={holdPreviewEnabled}
+              onValueChange={setHoldPreviewEnabled}
             />
+            {!isTV && holdPreviewEnabled ? (
+              <SettingsSwitchRow
+                title="Only show preview while holding"
+                description="Close the title preview as soon as you lift your finger"
+                value={holdPreviewOnlyWhileHolding}
+                onValueChange={setHoldPreviewOnlyWhileHolding}
+              />
+            ) : null}
             <SettingsSwitchRow
-              title="Hide downloads tab"
-              value={hideDownloadsTab}
-              onValueChange={setHideDownloadsTab}
-            />
-            <SettingsSwitchRow
-              title="Hamburger menu"
-              value={showHamburgerMenu}
-              onValueChange={next => {
-                settingsStorage.setShowHamburgerMenu(next);
-                setShowHamburgerMenu(next);
-              }}
-            />
-            <SettingsSwitchRow
-              title="Continue watching"
-              description="Show the Continue watching row on Home. Playback positions are still saved."
-              value={showContinueWatching}
-              onValueChange={setShowContinueWatching}
+              title="Hero Add to Library"
+              description="Show the Add to Library button beside Watch now on Home"
+              value={showHeroLibraryButton}
+              onValueChange={setShowHeroLibraryButton}
             />
             <SettingsSwitchRow
               title="Disable drawer"
+              description="Turn off the swipe-out provider drawer on Home"
               value={disableDrawer}
-              onValueChange={next => {
-                settingsStorage.setBool('disableDrawer', next);
-                setDisableDrawer(next);
-              }}
+              onValueChange={setDisableDrawer}
             />
             <SettingsSwitchRow
               title="External downloader"
@@ -232,11 +241,12 @@ const Preferences = ({navigation}: any) => {
                 setAlwaysUseExternalDownload(next);
               }}
             />
+            <ExternalAppPreference kind="downloader" />
             <SettingsSwitchRow
               title="Skip in-app webview"
               description="Open web links directly in your default browser"
               value={skipInAppWebview}
-              divider={!isTV}
+              divider={false}
               onValueChange={next => {
                 settingsStorage.setSkipInAppWebview(next);
                 setSkipInAppWebview(next);
@@ -267,29 +277,32 @@ const Preferences = ({navigation}: any) => {
               Quality
             </AppText>
             <Surface level="low" className="p-4">
-              <AppText role="bodyLarge" className="text-m3-on-surface">
-                Excluded Qualities
-              </AppText>
+              <SettingsSearchAnchor label="Excluded Qualities">
+                <AppText role="bodyLarge" className="text-m3-on-surface">
+                  Excluded Qualities
+                </AppText>
+              </SettingsSearchAnchor>
               <AppText
                 role="bodySmall"
                 className="mb-4 mt-1 text-m3-on-surface-variant">
-                Hide lower resolutions from stream results
+                Hide selected resolutions from stream results
               </AppText>
               <View className="flex-row flex-wrap gap-3">
-                {['360p', '480p', '720p'].map(quality => {
-                  const selected = ExcludedQualities.includes(quality);
+                {['360p', '480p', '720p', '1080p', '4K'].map(quality => {
+                  const selected = isExcludedQuality(quality, ExcludedQualities);
                   return (
                     <TVFocusable
                       key={quality}
                       borderRadius={16}
                       accessibilityRole="button"
                       accessibilityLabel={`Quality ${quality}`}
+                      accessibilityState={{selected}}
                       onPress={() => {
                         if (settingsStorage.isHapticFeedbackEnabled()) {
                           RNReactNativeHapticFeedback.trigger('effectTick');
                         }
-                        const newExcluded = ExcludedQualities.includes(quality)
-                          ? ExcludedQualities.filter(q => q !== quality)
+                        const newExcluded = selected
+                          ? ExcludedQualities.filter(q => !isExcludedQuality(q, [quality]))
                           : [...ExcludedQualities, quality];
                         setExcludedQualities(newExcluded);
                         settingsStorage.setExcludedQualities(newExcluded);

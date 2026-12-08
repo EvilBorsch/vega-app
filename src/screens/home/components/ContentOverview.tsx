@@ -1,31 +1,55 @@
+import {normalizeContentTags} from '../../../lib/contentTags';
+import {fitArtworkSize} from '../../../lib/artworkLayout';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import React, {useEffect, useMemo, useState} from 'react';
-import {Image, Linking, View, findNodeHandle} from 'react-native';
+import {Image, Linking, View, findNodeHandle, useWindowDimensions} from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import {useM3Colors} from '../../../theme/M3PaletteContext';
 import SkeletonLoader from '../../../components/Skeleton';
 import AppText from '../../../components/ui/Text';
-import {useTVFocusBorderColor} from '../../../lib/tv/useTVFocusBorderColor';
+import SynopsisText from './SynopsisText';
 import {isTV} from '../../../lib/tv';
+import {TVFocusGuide, TVFocusable} from '../../../components/tv';
 import useTVNavigationStore from '../../../lib/zustand/tvNavigationStore';
+
+export const shouldShowSearchInOverview = ({
+  hasFollow,
+  hasWeb,
+  hasExploreOrTrailer,
+}: {
+  hasFollow: boolean;
+  hasWeb: boolean;
+  hasExploreOrTrailer: boolean;
+}): boolean => {
+  // Save is always shown; move Search to the menu only when 3+ other actions fit on the page.
+  const nonSearchActionCount =
+    1 +
+    (hasFollow ? 1 : 0) +
+    (hasWeb ? 1 : 0) +
+    (hasExploreOrTrailer ? 1 : 0);
+  return nonSearchActionCount < 3;
+};
 
 interface ContentOverviewProps {
   backgroundImage?: string;
-  /** Sharp poster drawn in the header when the backdrop is a poster. */
+  /** Sharp artwork fitted at its original ratio over the blurred backdrop. */
   headerPoster?: string;
+  headerPosterAspectRatio?: number;
   genres?: string[];
   inLibrary: boolean;
+  isFollowing?: boolean;
   isLoading: boolean;
   logo?: string;
   onBack: () => void;
+  onFollowShow?: () => void;
   onOpenMenu?: () => void;
   backButtonRef?: React.RefObject<View | null>;
   onBackButtonLayout?: () => void;
   onOpenStory?: () => void;
   exploreRef?: React.RefObject<View | null>;
   onOpenWeb?: () => void;
-  onSearchTitle: () => void;
+  onSearchTitle?: () => void;
   onToggleLibrary: () => void;
   onToggleSynopsis: () => void;
   providerName: string;
@@ -39,8 +63,6 @@ interface ContentOverviewProps {
   trailerUrl?: string;
   year?: string;
 }
-
-import {TVFocusable} from '../../../components/tv';
 
 const HeaderIconButton = ({
   icon,
@@ -75,11 +97,15 @@ const HeaderIconButton = ({
       onPress={onPress}
       style={{
         alignItems: 'center',
+        backgroundColor: 'rgba(0, 0, 0, 0.45)',
+        borderColor: 'rgba(255, 255, 255, 0.16)',
+        borderRadius: 22,
+        borderWidth: 1,
         height: 44,
         justifyContent: 'center',
         width: 44,
       }}>
-      <MaterialCommunityIcons name={icon} size={28} color={colors.primary} />
+      <MaterialCommunityIcons name={icon} size={26} color="#FFFFFF" />
     </TVFocusable>
   );
 };
@@ -139,12 +165,14 @@ const CompactChip = ({label}: {label: string}) => {
   return (
     <View
       style={{
-        backgroundColor: '#171717',
+        backgroundColor: colors.surfaceContainerHigh,
+        borderColor: colors.outlineVariant,
+        borderWidth: 1,
         borderRadius: 8,
         paddingHorizontal: 9,
         paddingVertical: 5,
       }}>
-      <AppText role="labelMediumEmphasized" style={{color: colors.primary}}>
+      <AppText role="labelMediumEmphasized" style={{color: colors.onSurface}}>
         {label}
       </AppText>
     </View>
@@ -153,11 +181,14 @@ const CompactChip = ({label}: {label: string}) => {
 
 const ContentOverview = ({
   headerPoster,
+  headerPosterAspectRatio,
   genres,
   inLibrary,
+  isFollowing = false,
   isLoading,
   logo,
   onBack,
+  onFollowShow,
   onOpenMenu,
   backButtonRef,
   onBackButtonLayout,
@@ -179,22 +210,26 @@ const ContentOverview = ({
   year,
 }: ContentOverviewProps) => {
   const insets = useSafeAreaInsets();
+  const {width: screenWidth} = useWindowDimensions();
+  const artworkTop = (isTV ? 42 : insets.top + 12) + 8;
+  const artworkSize = fitArtworkSize(headerPosterAspectRatio ?? 2 / 3, screenWidth - 48, 340 - artworkTop - 20);
   const colors = useM3Colors();
-  const focusBorderColor = useTVFocusBorderColor();
   const [logoFailed, setLogoFailed] = useState(false);
   const metadata = useMemo(
     () =>
-      [year, runtime, ...(genres ?? []), ...(tags ?? [])]
-        .filter(Boolean)
-        .map(String)
+      normalizeContentTags([year, runtime, ...(genres ?? []), ...(tags ?? [])])
         .slice(0, 6),
     [genres, runtime, tags, year],
   );
-  const synopsisText =
-    synopsis.length > 240 && !readMore
-      ? `${synopsis.slice(0, 240)}...`
-      : synopsis;
   const normalizedRating = rating?.replace(/\s*\/\s*10$/i, '').trim();
+  const trimmedTrailerUrl = trailerUrl?.trim();
+  const showSearchInline =
+    Boolean(onSearchTitle) &&
+    shouldShowSearchInOverview({
+      hasFollow: Boolean(onFollowShow),
+      hasWeb: Boolean(onOpenWeb),
+      hasExploreOrTrailer: Boolean(onOpenStory || trimmedTrailerUrl),
+    });
 
   useEffect(() => {
     setLogoFailed(false);
@@ -225,23 +260,24 @@ const ContentOverview = ({
             pointerEvents="none"
             style={{
               alignItems: 'center',
+              justifyContent: 'center',
               bottom: 20,
               left: 0,
               position: 'absolute',
               right: 0,
-              top: (isTV ? 42 : insets.top + 12) + 8,
+              top: artworkTop,
             }}>
             <View
               style={{
-                aspectRatio: 2 / 3,
+                width: artworkSize.width,
+                height: artworkSize.height,
                 borderRadius: 12,
                 elevation: 12,
-                height: '100%',
                 overflow: 'hidden',
               }}>
               <Image
                 source={{uri: headerPoster}}
-                resizeMode="cover"
+                resizeMode="contain"
                 resizeMethod="resize"
                 style={{height: '100%', width: '100%'}}
               />
@@ -355,31 +391,6 @@ const ContentOverview = ({
               {providerName}
             </AppText>
           </View>
-          {!synopsisLoading && synopsis.length > 240 ? (
-            <TVFocusable
-              accessibilityRole="button"
-              accessibilityLabel={
-                readMore ? 'Show less synopsis' : 'Read more synopsis'
-              }
-              accessibilityState={{expanded: readMore}}
-              onPress={onToggleSynopsis}
-              borderRadius={8}
-              focusBorderColor={focusBorderColor}
-              style={{
-                minHeight: 44,
-                paddingVertical: 8,
-                paddingHorizontal: 4,
-                justifyContent: 'center',
-                alignSelf: 'center',
-                flexShrink: 0,
-              }}>
-              <AppText
-                role="labelLargeEmphasized"
-                style={{color: colors.primary}}>
-                {readMore ? 'Show less' : 'Read more'}
-              </AppText>
-            </TVFocusable>
-          ) : null}
         </View>
 
         {synopsisLoading ? (
@@ -389,24 +400,30 @@ const ContentOverview = ({
             <SkeletonLoader show height={18} width="72%" marginVertical={0} />
           </View>
         ) : (
-          <AppText
-            role="bodyLarge"
-            style={{
-              color: colors.onSurfaceVariant,
-              lineHeight: 24,
-              marginTop: 10,
-            }}>
-            {synopsisText}
-          </AppText>
+          <SynopsisText
+            synopsis={synopsis}
+            expanded={readMore}
+            onToggle={onToggleSynopsis}
+          />
         )}
 
-        <View
+        <TVFocusGuide
+          trapFocusRight={true}
           style={{
             flexDirection: 'row',
             marginHorizontal: -4,
             marginTop: 18,
           }}>
-          <InfoAction icon="magnify" label="Search" onPress={onSearchTitle} />
+          {onFollowShow ? (
+            <InfoAction
+              icon={isFollowing ? 'bell-ring' : 'bell-plus-outline'}
+              label={isFollowing ? 'Following' : 'Follow'}
+              onPress={onFollowShow}
+            />
+          ) : null}
+          {showSearchInline && onSearchTitle ? (
+            <InfoAction icon="magnify" label="Search" onPress={onSearchTitle} />
+          ) : null}
           {onOpenWeb ? (
             <InfoAction icon="web" label="Web" onPress={onOpenWeb} />
           ) : null}
@@ -417,11 +434,11 @@ const ContentOverview = ({
               focusRef={exploreRef}
               onPress={onOpenStory}
             />
-          ) : trailerUrl ? (
+          ) : trimmedTrailerUrl ? (
             <InfoAction
               icon="movie-play-outline"
               label="Trailer"
-              onPress={() => Linking.openURL(trailerUrl)}
+              onPress={() => Linking.openURL(trimmedTrailerUrl)}
             />
           ) : null}
           <InfoAction
@@ -429,7 +446,7 @@ const ContentOverview = ({
             label={inLibrary ? 'Saved' : 'Save'}
             onPress={onToggleLibrary}
           />
-        </View>
+        </TVFocusGuide>
       </View>
     </View>
   );

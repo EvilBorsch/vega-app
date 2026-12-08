@@ -1,21 +1,25 @@
-import {Pressable, ScrollView, View, TextInput, StyleSheet} from 'react-native';
+import {Pressable, ScrollView, View, StyleSheet} from 'react-native';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import Slider from '../components/Slider';
+import useTitlePreviewStore from '../lib/zustand/titlePreviewStore';
 import ScreenSafeArea from '../components/ui/ScreenSafeArea';
 import React, {useEffect, useState, useRef, useCallback, useMemo} from 'react';
 import {NativeStackScreenProps} from '@react-navigation/native-stack';
 import {SearchStackParamList} from '../App';
 import {providerManager} from '../lib/services/ProviderManager';
+import {useVisibleInstalledProviders} from '../lib/hooks/useVisibleProviders';
 import useContentStore from '../lib/zustand/contentStore';
 import AppText from '../components/ui/Text';
 import LoadingIndicator from '../components/ui/LoadingIndicator';
 import IconButton from '../components/ui/IconButton';
 import Button from '../components/ui/Button';
+import SearchField from '../components/ui/SearchField';
 import {TVFocusGuide, TVFocusable} from '../components/tv';
 import {isTV} from '../lib/tv';
 import {useM3Colors} from '../theme/M3PaletteContext';
 import {runProviderSearches} from '../lib/search/runProviderSearches';
 import type {ProviderExtension} from '../lib/storage/extensionStorage';
+import {useFloatingTabBarInset} from '../components/navigation/FloatingTabBarInsetContext';
 
 type Props = NativeStackScreenProps<SearchStackParamList, 'SearchResults'>;
 
@@ -38,8 +42,10 @@ const activeFirst = (providers: ProviderExtension[]) => {
 };
 
 const SearchResults = ({route, navigation}: Props): React.ReactElement => {
+  const holdPreviewActive = useTitlePreviewStore(state => state.activePreview?.dismissOnRelease === true);
   const colors = useM3Colors();
-  const storeProviders = useContentStore(state => state.installedProviders);
+  const floatingTabBarInset = useFloatingTabBarInset();
+  const storeProviders = useVisibleInstalledProviders();
   // Reordering providers in the drawer makes a new array with the same
   // providers. Only a real install or removal should restart the searches.
   const providersKey = storeProviders.map(p => p.value).sort().join('|');
@@ -48,7 +54,6 @@ const SearchResults = ({route, navigation}: Props): React.ReactElement => {
   const [emptyResults, setEmptyResults] = useState<SearchPageData[]>([]);
   const [showEmptyResults, setShowEmptyResults] = useState(false);
   const [editQuery, setEditQuery] = useState(route.params.filter);
-  const [isEditFocused, setIsEditFocused] = useState(false);
 
   useEffect(() => setEditQuery(route.params.filter), [route.params.filter]);
 
@@ -206,6 +211,7 @@ const SearchResults = ({route, navigation}: Props): React.ReactElement => {
           providerValue={item.value}
           isSearch={true}
           error={loadingState?.error}
+          enableHoldPreview
         />
       );
     },
@@ -233,7 +239,7 @@ const SearchResults = ({route, navigation}: Props): React.ReactElement => {
 
   return (
     <ScreenSafeArea className="h-full w-full bg-m3-background">
-      <ScrollView showsVerticalScrollIndicator={false}>
+      <ScrollView scrollEnabled={!holdPreviewActive} showsVerticalScrollIndicator={false}>
         <View className="mt-6 px-4 flex flex-row items-center gap-x-3">
           {isTV ? (
             <TVFocusable
@@ -272,22 +278,13 @@ const SearchResults = ({route, navigation}: Props): React.ReactElement => {
 
         {isTV && (
           <View style={styles.tvEditRow}>
-            <View style={[styles.tvEditInputContainer, {
-              borderColor: isEditFocused ? colors.primary : colors.outline,
-              borderWidth: isEditFocused ? 3 : 1,
-            }]}>
-              <MaterialCommunityIcons name="magnify" size={26} color={colors.primary} />
-              <TextInput
-                accessibilityLabel="Edit search query"
-                style={[styles.tvEditInput, {color: colors.onSurface}]}
+            <View style={{flex: 1}}>
+              <SearchField
                 value={editQuery}
                 onChangeText={setEditQuery}
-                onFocus={() => setIsEditFocused(true)}
-                onBlur={() => setIsEditFocused(false)}
-                onSubmitEditing={submitEditedSearch}
-                returnKeyType="search"
+                onSubmit={submitEditedSearch}
                 placeholder="Edit search"
-                placeholderTextColor={colors.onSurfaceVariant}
+                hasTVPreferredFocus={false}
               />
             </View>
             <TVFocusable
@@ -355,7 +352,7 @@ const SearchResults = ({route, navigation}: Props): React.ReactElement => {
             )}
           </View>
         )}
-        <View className="h-16" />
+        <View style={{height: 64 + floatingTabBarInset}} />
       </ScrollView>
     </ScreenSafeArea>
   );

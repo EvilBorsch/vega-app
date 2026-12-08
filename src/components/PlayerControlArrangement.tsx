@@ -4,6 +4,8 @@ import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import {Gesture, GestureDetector} from 'react-native-gesture-handler';
 import Animated, {runOnJS, useAnimatedStyle, useSharedValue} from 'react-native-reanimated';
 import {isTV} from '../lib/tv/constants';
+import {useM3Colors} from '../theme/M3PaletteContext';
+import {isLightHex, readableOnColor} from '../theme/seeds';
 import {TVFocusable} from './tv';
 import {PlayerControl, PlayerControlIcon} from './PlayerControlBar';
 import {MAX_TOP_CONTROLS, movePlayerControl, normalizePlayerControlLayout,
@@ -12,6 +14,12 @@ import {MAX_TOP_CONTROLS, movePlayerControl, normalizePlayerControlLayout,
 const TOP_Y = 24;
 const BOTTOM_Y = 96;
 const CELL_HEIGHT = 50;
+const BOTTOM_GAP = 12;
+const BOTTOM_BARS = [
+  {id: 'bottom', label: 'Bottom left'},
+  {id: 'bottomRight', label: 'Bottom right'},
+] as const;
+const CONTROL_BARS = ['top', 'bottom', 'bottomRight', 'more'] as const;
 const MENU_PADDING = 8;
 const noop = () => {};
 const EDITOR_LABELS: Record<PlayerControlId, string> = {
@@ -24,6 +32,7 @@ const EDITOR_LABELS: Record<PlayerControlId, string> = {
   pip: 'PiP',
   server: 'Quality',
   resize: 'Fit',
+  rotate: 'Rotate',
   episodes: 'Episodes',
   next: 'Next',
   settings: 'Settings',
@@ -63,6 +72,8 @@ function ControlToken({
   onDragStart,
   onDrop,
 }: TokenProps) {
+  const colors = useM3Colors();
+  const isLightSurface = isLightHex(colors.background);
   const id = control.id;
   const tokenRef = useRef<View>(null);
   const dx = useSharedValue(0);
@@ -121,11 +132,11 @@ function ControlToken({
   }));
   const content = (
     <>
-      <PlayerControlIcon control={control} size={20} />
+      <PlayerControlIcon control={control} size={20} color={colors.onSurface} />
       {!top && (
         <Text
           numberOfLines={1}
-          style={{color: 'white', fontSize: 11, marginTop: 2}}>
+          style={{color: colors.onSurface, fontSize: 11, marginTop: 2}}>
           {EDITOR_LABELS[control.id]}
         </Text>
       )}
@@ -136,9 +147,15 @@ function ControlToken({
     height: top ? 42 : 44,
     paddingVertical: 4,
     borderRadius: top ? 21 : 10,
-    borderWidth: 1,
-    borderColor: selected ? color : 'transparent',
-    backgroundColor: selected ? '#353535' : '#242424',
+    borderWidth: selected ? 1.5 : 1,
+    borderColor: selected
+      ? color
+      : isLightSurface
+        ? colors.outlineVariant
+        : 'transparent',
+    backgroundColor: selected
+      ? colors.surfaceContainerHighest
+      : colors.surfaceContainerHigh,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
   };
@@ -193,6 +210,9 @@ export type PlayerControlArrangementProps = {
 };
 export default function PlayerControlArrangement({layout, hiddenControls, controls, color,
   limit = MAX_TOP_CONTROLS, page = false, exitUpHandle, onEntryHandle, onChange, onHaptic = noop}: PlayerControlArrangementProps) {
+  const colors = useM3Colors();
+  const isLightSurface = isLightHex(colors.background);
+  const outlineDashColor = isLightSurface ? colors.outline : colors.outlineVariant;
   const {width} = useWindowDimensions();
   const firstActionRef = useRef<View>(null);
   const focusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -206,7 +226,7 @@ export default function PlayerControlArrangement({layout, hiddenControls, contro
   const draftRef = useRef(draft);
   draftRef.current = draft;
   useEffect(() => {
-    const first = draft.top[0] ?? draft.bottom[0] ?? draft.more[0];
+    const first = draft.top[0] ?? draft.bottom[0] ?? draft.bottomRight[0] ?? draft.more[0];
     const handle = first ? tokenHandles[first] : undefined;
     if (handle) onEntryHandle?.(handle);
   }, [draft, tokenHandles, onEntryHandle]);
@@ -230,12 +250,15 @@ export default function PlayerControlArrangement({layout, hiddenControls, contro
     isTV ? 'Select a control to open its move actions. Press Up to return to the selected control.' : 'Hold and drag to rearrange. Tap a control for more options.',
   );
   const columns = Math.max(2, Math.floor(canvasWidth / 96));
-  const cellWidth = canvasWidth / columns;
   const menuCellWidth = (canvasWidth - MENU_PADDING * 2) / columns;
-  const moreY =
-    BOTTOM_Y +
-    Math.max(1, Math.ceil(draft.bottom.length / columns)) * CELL_HEIGHT +
-    34;
+  const bottomWidth = Math.max(1, (canvasWidth - BOTTOM_GAP) / 2);
+  const bottomColumns = Math.max(1, Math.floor(bottomWidth / 68));
+  const bottomCellWidth = bottomWidth / bottomColumns;
+  const bottomRows = Math.max(
+    1,
+    Math.ceil(Math.max(draft.bottom.length, draft.bottomRight.length) / bottomColumns),
+  );
+  const moreY = BOTTOM_Y + bottomRows * CELL_HEIGHT + 34;
   const canvasHeight =
     moreY + Math.max(1, Math.ceil(draft.more.length / columns)) * CELL_HEIGHT + MENU_PADDING * 2;
   const startDrag = useCallback(
@@ -250,9 +273,7 @@ export default function PlayerControlArrangement({layout, hiddenControls, contro
       const current = draftRef.current;
       const next = movePlayerControl(current, id, bar, index, limit);
       if (
-        current.top.indexOf(id) !== next.top.indexOf(id) ||
-        current.bottom.indexOf(id) !== next.bottom.indexOf(id) ||
-        current.more.indexOf(id) !== next.more.indexOf(id)
+        CONTROL_BARS.some(lane => current[lane].indexOf(id) !== next[lane].indexOf(id))
       ) {
         onHaptic();
       }
@@ -261,7 +282,7 @@ export default function PlayerControlArrangement({layout, hiddenControls, contro
       setMessage(
         next === current
           ? id === 'settings' && bar === 'more'
-            ? 'Settings stays last in the top or bottom row'
+            ? 'Settings stays last in its row'
             : `Top bar is full (${limit} controls maximum)`
           : isTV ? 'Select a control to open its move actions. Press Up to return to the selected control.' : 'Hold and drag to rearrange. Tap a control for more options.',
       );
@@ -275,26 +296,26 @@ export default function PlayerControlArrangement({layout, hiddenControls, contro
         setEpoch(value => value + 1);
         return;
       }
-      const lane =
-        y < BOTTOM_Y - 18 ? 'top' : y < moreY - 18 ? 'bottom' : 'more';
-      const index =
-        lane === 'top'
-          ? Math.floor(x / 48)
-          : Math.floor(
-              (y - (lane === 'more' ? moreY + MENU_PADDING : BOTTOM_Y)) / CELL_HEIGHT,
-            ) *
-              columns +
-            Math.max(0, Math.min(columns - 1, Math.floor((x - (lane === 'more' ? MENU_PADDING : 0)) / (lane === 'more' ? menuCellWidth : cellWidth))));
-      move(id, lane, Math.max(0, index));
+      if (y < BOTTOM_Y - 18) {
+        move(id, 'top', Math.floor(x / 48));
+        return;
+      }
+      if (y >= moreY - 18) {
+        const row = Math.max(0, Math.floor((y - moreY - MENU_PADDING) / CELL_HEIGHT));
+        const column = Math.max(0, Math.min(columns - 1, Math.floor((x - MENU_PADDING) / menuCellWidth)));
+        move(id, 'more', row * columns + column);
+        return;
+      }
+      const right = x >= canvasWidth / 2;
+      const leftEdge = right ? bottomWidth + BOTTOM_GAP : 0;
+      const row = Math.max(0, Math.floor((y - BOTTOM_Y) / CELL_HEIGHT));
+      const column = Math.max(0, Math.min(bottomColumns - 1, Math.floor((x - leftEdge) / bottomCellWidth)));
+      move(id, right ? 'bottomRight' : 'bottom', row * bottomColumns + column);
     },
-    [canvasWidth, canvasHeight, columns, cellWidth, menuCellWidth, moreY, move],
+    [canvasWidth, canvasHeight, columns, menuCellWidth, moreY, bottomWidth, bottomColumns, bottomCellWidth, move],
   );
   const activeId = selected ?? 'sleep';
-  const bar: PlayerControlBar = draft.top.includes(activeId)
-    ? 'top'
-    : draft.more.includes(activeId)
-      ? 'more'
-      : 'bottom';
+  const bar = CONTROL_BARS.find(lane => draft[lane].includes(activeId)) ?? 'bottom';
   const index = draft[bar].indexOf(activeId);
   const selectedTitle =
     controls.find(control => control.id === activeId)?.title || activeId;
@@ -303,40 +324,43 @@ export default function PlayerControlArrangement({layout, hiddenControls, contro
     onPress: () => void,
     icon?: React.ComponentProps<typeof MaterialCommunityIcons>['name'],
     filled = false,
-  ) => (
-    <TVFocusable
-      ref={title === (activeId === 'settings' ? 'Move left' : hidden.includes(activeId) ? 'Show control' : 'Hide control') ? firstActionRef : undefined}
-      nextFocusUp={isTV ? tokenHandles[activeId] : undefined}
-      registerScreenFocus={page}
-      hasTVPreferredFocus={filled}
-      accessibilityRole="button"
-      accessibilityLabel={title}
-      onPress={onPress}
-      borderRadius={14}
-      focusBorderColor={color}
-      style={{
-        minWidth: icon ? 44 : 56,
-        height: 44,
-        paddingHorizontal: icon ? 6 : 14,
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: filled ? color : '#242424',
-        borderRadius: 16,
-      }}>
-      {icon ? (
-        <MaterialCommunityIcons name={icon} size={19} color="#bbbbbb" />
-      ) : (
-        <Text
-          style={{
-            color: filled ? '#111111' : '#bbbbbb',
-            fontSize: 13,
-            fontWeight: '600',
-          }}>
-          {title}
-        </Text>
-      )}
-    </TVFocusable>
-  );
+  ) => {
+    const actionContentColor = filled ? readableOnColor(color) : colors.onSurface;
+    return (
+      <TVFocusable
+        ref={title === (activeId === 'settings' ? 'Move left' : hidden.includes(activeId) ? 'Show control' : 'Hide control') ? firstActionRef : undefined}
+        nextFocusUp={isTV ? tokenHandles[activeId] : undefined}
+        registerScreenFocus={page}
+        hasTVPreferredFocus={filled}
+        accessibilityRole="button"
+        accessibilityLabel={title}
+        onPress={onPress}
+        borderRadius={14}
+        focusBorderColor={color}
+        style={{
+          minWidth: icon ? 44 : 56,
+          height: 44,
+          paddingHorizontal: icon ? 6 : 14,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: filled ? color : colors.surfaceContainerHigh,
+          borderRadius: 16,
+        }}>
+        {icon ? (
+          <MaterialCommunityIcons name={icon} size={19} color={actionContentColor} />
+        ) : (
+          <Text
+            style={{
+              color: actionContentColor,
+              fontSize: 13,
+              fontWeight: '600',
+            }}>
+            {title}
+          </Text>
+        )}
+      </TVFocusable>
+    );
+  };
   return (
     <View style={page ? {flex: 1} : {flexShrink: 1}}>
       <ScrollView style={{flexShrink: 1}} contentContainerStyle={{paddingBottom: 8}}
@@ -344,7 +368,7 @@ export default function PlayerControlArrangement({layout, hiddenControls, contro
               <>
                 <Text
                   numberOfLines={2}
-                  style={{color: '#999', fontSize: 11, marginBottom: 10}}>
+                  style={{color: colors.onSurfaceVariant, fontSize: 11, marginBottom: 10}}>
                   {message}
                 </Text>
                 <View
@@ -352,7 +376,7 @@ export default function PlayerControlArrangement({layout, hiddenControls, contro
                     setCanvasWidth(event.nativeEvent.layout.width)
                   }
                   style={{height: canvasHeight}}>
-                  <Text style={{color: '#aaa', fontSize: 11}}>
+                  <Text style={{color: colors.onSurfaceVariant, fontSize: 11}}>
                     Top row · {draft.top.length}/{limit}
                   </Text>
                   <View
@@ -364,7 +388,7 @@ export default function PlayerControlArrangement({layout, hiddenControls, contro
                       right: 0,
                       height: 50,
                       borderRadius: 12,
-                      backgroundColor: '#1c1c1c',
+                      backgroundColor: colors.surfaceContainer,
                     }}
                   />
                   {Array.from({length: limit}, (_, slot) => (
@@ -380,24 +404,37 @@ export default function PlayerControlArrangement({layout, hiddenControls, contro
                         borderRadius: 21,
                         borderWidth: 1,
                         borderStyle: 'dashed',
-                        borderColor: '#3b3b3b',
+                        borderColor: outlineDashColor,
                       }}
                     />
                   ))}
-                  <Text
-                    style={{
-                      position: 'absolute',
-                      top: BOTTOM_Y - 18,
-                      color: '#aaa',
-                      fontSize: 11,
-                    }}>
-                    Bottom row
-                  </Text>
+                  {BOTTOM_BARS.map(({id, label}, index) => {
+                    const left = index * (bottomWidth + BOTTOM_GAP);
+                    return (
+                      <React.Fragment key={id}>
+                        <Text style={{
+                          position: 'absolute', top: BOTTOM_Y - 18, left,
+                          color: colors.onSurfaceVariant, fontSize: 11,
+                        }}>
+                          {label}
+                        </Text>
+                        <View
+                          pointerEvents="none"
+                          style={{
+                            position: 'absolute', top: BOTTOM_Y - 2, left,
+                            width: bottomWidth, height: bottomRows * CELL_HEIGHT,
+                            borderRadius: 12, borderWidth: 1, borderStyle: 'dashed',
+                            borderColor: outlineDashColor,
+                          }}
+                        />
+                      </React.Fragment>
+                    );
+                  })}
                   <Text
                     style={{
                       position: 'absolute',
                       top: moreY - 20,
-                      color: '#aaa',
+                      color: colors.onSurfaceVariant,
                       fontSize: 11,
                     }}>
                     Settings menu ·{' '}
@@ -418,28 +455,34 @@ export default function PlayerControlArrangement({layout, hiddenControls, contro
                       borderRadius: 12,
                       borderWidth: 1,
                       borderStyle: 'dashed',
-                      borderColor: '#3b3b3b',
+                      borderColor: outlineDashColor,
                     }}
                   />
-                  {(['top', 'bottom', 'more'] as const).flatMap(lane =>
+                  {CONTROL_BARS.flatMap(lane =>
                     draft[lane].map((id, slot) => {
                       const control = controls.find(item => item.id === id);
                       if (!control) return null;
                       const top = lane === 'top';
+                      const menu = lane === 'more';
+                      const laneColumns = menu ? columns : bottomColumns;
+                      const laneCellWidth = menu ? menuCellWidth : bottomCellWidth;
+                      const start = menu ? MENU_PADDING : lane === 'bottomRight' ? bottomWidth + BOTTOM_GAP : 0;
+                      const x = top ? slot * 48 + 4 : start + (slot % laneColumns) * laneCellWidth;
+                      const y = top ? TOP_Y : (menu ? moreY + MENU_PADDING : BOTTOM_Y) +
+                        Math.floor(slot / laneColumns) * CELL_HEIGHT;
+                      const previousRow = draft[lane][slot - laneColumns];
+                      const topAbove = draft.top[Math.min(Math.floor(x / 48), draft.top.length - 1)];
+                      const bottomAbove = x < canvasWidth / 2
+                        ? draft.bottom.at(-1) ?? draft.bottomRight.at(-1)
+                        : draft.bottomRight.at(-1) ?? draft.bottom.at(-1);
+                      const above = previousRow ?? (menu ? bottomAbove ?? topAbove : topAbove);
                       return (
                         <ControlToken
                           key={id}
                           control={control}
-                          x={top ? slot * 48 + 4 : lane === 'more'
-                            ? MENU_PADDING + (slot % columns) * menuCellWidth
-                            : (slot % columns) * cellWidth}
-                          y={
-                            top
-                              ? TOP_Y
-                              : (lane === 'more' ? moreY + MENU_PADDING : BOTTOM_Y) +
-                                Math.floor(slot / columns) * CELL_HEIGHT
-                          }
-                          width={top ? 42 : (lane === 'more' ? menuCellWidth : cellWidth) - 6}
+                          x={x}
+                          y={y}
+                          width={top ? 42 : laneCellWidth - 6}
                           top={top}
                           selected={selected === id}
                           hidden={hidden.includes(id)}
@@ -447,9 +490,7 @@ export default function PlayerControlArrangement({layout, hiddenControls, contro
                           color={color}
                           onSelect={selectControl}
                           onHandle={registerToken}
-                          nextFocusUp={isTV ? (top ? exitUpHandle : lane === 'bottom'
-                            ? (slot < columns ? tokenHandles[draft.top[Math.min(slot, draft.top.length - 1)]] ?? exitUpHandle : tokenHandles[draft.bottom[slot - columns]])
-                            : (slot < columns ? tokenHandles[draft.bottom[Math.min(slot, draft.bottom.length - 1)]] ?? exitUpHandle : tokenHandles[draft.more[slot - columns]])) : undefined}
+                          nextFocusUp={isTV ? (top || !above ? exitUpHandle : tokenHandles[above] ?? exitUpHandle) : undefined}
                           onDragStart={startDrag}
                           onDrop={drop}
                         />
@@ -459,12 +500,20 @@ export default function PlayerControlArrangement({layout, hiddenControls, contro
                 </View>
               </>
       </ScrollView>
-          <View style={{marginTop: 8, padding: 12, borderRadius: 16, backgroundColor: '#171717'}}>
+          <View
+            style={{
+              marginTop: 8,
+              padding: 12,
+              borderRadius: 16,
+              backgroundColor: colors.surfaceContainerLow,
+              borderWidth: isLightSurface ? 1 : 0,
+              borderColor: colors.outlineVariant,
+            }}>
             {selected ? (
               <>
                 <Text
                   numberOfLines={1}
-                  style={{color: '#bbbbbb', fontSize: 12, marginBottom: 10}}>
+                  style={{color: colors.onSurfaceVariant, fontSize: 12, marginBottom: 10}}>
                   {selectedTitle}
                 </Text>
                 <View style={{flexDirection: 'row', flexWrap: 'wrap', gap: 8}}>
@@ -494,11 +543,11 @@ export default function PlayerControlArrangement({layout, hiddenControls, contro
                   () => move(activeId, 'top', draft.top.length),
                   'arrow-up',
                 )}
-                {action(
-                  'To bottom',
-                  () => move(activeId, 'bottom', draft.bottom.length),
-                  'arrow-down',
-                )}
+                {BOTTOM_BARS.map(({id, label}) => (
+                  <React.Fragment key={id}>
+                    {action(`To ${label.toLowerCase()}`, () => move(activeId, id, draft[id].length))}
+                  </React.Fragment>
+                ))}
                 {activeId !== 'settings' &&
                   action(
                     'To menu',
@@ -508,8 +557,8 @@ export default function PlayerControlArrangement({layout, hiddenControls, contro
                 </View>
               </>
             ) : (
-              <Text style={{color: '#777777', fontSize: 11}}>
-                Top controls use icons. Bottom controls include labels.
+              <Text style={{color: colors.onSurfaceVariant, fontSize: 11}}>
+                Fill both bottom sides to split the bar.
               </Text>
             )}
           </View>

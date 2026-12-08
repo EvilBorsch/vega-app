@@ -4,9 +4,11 @@ const mockResumeDownload = jest.fn(async () => undefined);
 const mockStartQueuedDownloadNow = jest.fn(async () => undefined);
 const mockWaitForDownloadsHydration = jest.fn(async () => undefined);
 const mockOpenDownloadsScreen = jest.fn();
+const mockOpenInfoScreen = jest.fn();
 
 jest.mock('../src/App', () => ({
   openDownloadsScreen: mockOpenDownloadsScreen,
+  openInfoScreen: mockOpenInfoScreen,
 }));
 
 jest.mock('@notifee/react-native', () => ({
@@ -22,6 +24,7 @@ jest.mock('@notifee/react-native', () => ({
   },
   AndroidImportance: {DEFAULT: 3, HIGH: 4},
   AndroidGroupAlertBehavior: {ALL: 0, SUMMARY: 1, CHILDREN: 2},
+  AndroidStyle: {INBOX: 2},
   AndroidForegroundServiceType: {
     FOREGROUND_SERVICE_TYPE_DATA_SYNC: 1,
   },
@@ -78,7 +81,7 @@ jest.mock('../src/lib/downloadManager', () => ({
   waitForDownloadsHydration: mockWaitForDownloadsHydration,
 }));
 
-import {EventType} from '@notifee/react-native';
+import {AndroidStyle, EventType} from '@notifee/react-native';
 import notifee from '@notifee/react-native';
 import * as RNFS from '@dr.pogodin/react-native-fs';
 import RNApkInstaller from '@himanshu8443/react-native-apk-installer';
@@ -99,6 +102,20 @@ const mockGetContentUriAsync = FileSystem.getContentUriAsync as jest.Mock;
 
 const flushAsyncWork = () =>
   new Promise<void>(resolve => setImmediate(resolve));
+
+it('lists each new episode from a newest-first provider in the expanded alert', async () => {
+  await notificationService.displayEpisodeNotification({
+    show: {id: 'p::show', title: 'Show', link: 'https://example.com/show', provider: 'p', poster: '', seasonTitle: 'Season 2'},
+    newEpisodes: [{title: 'Episode 12'}, {title: 'Episode 11'}],
+  });
+
+  expect(mockDisplayNotification).toHaveBeenLastCalledWith(expect.objectContaining({
+    body: 'Season 2 • Episode 12, Episode 11',
+    android: expect.objectContaining({
+      style: {type: AndroidStyle.INBOX, lines: ['Episode 12', 'Episode 11'], summary: 'Season 2'},
+    }),
+  }));
+});
 
 describe('notification service download lifecycle', () => {
   beforeEach(async () => {
@@ -329,6 +346,20 @@ describe('notification service download lifecycle', () => {
     expect(mockStopForegroundService).toHaveBeenCalledTimes(1);
   });
 
+  it('starts a foreground service when notification permission is denied', async () => {
+    mockGetNotificationSettings.mockResolvedValueOnce({authorizationStatus: 0});
+    mockRequestPermission.mockResolvedValueOnce({authorizationStatus: 0});
+    await expect(notificationService.ensureDownloadPermission()).resolves.toBe(false);
+
+    await notificationService.startForegroundTask('first');
+
+    expect(mockDisplayNotification).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        android: expect.objectContaining({asForegroundService: true}),
+      }),
+    );
+  });
+
   it('keeps simultaneous episode progress notifications separate', async () => {
     await notificationService.showDownloadProgress(
       'Episode 1',
@@ -395,6 +426,30 @@ describe('notification service download lifecycle', () => {
     });
 
     expect(mockOpenDownloadsScreen).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens Info with a refresh token when an episode notification body is pressed', async () => {
+    await notificationService.actionHandler({
+      type: EventType.PRESS,
+      detail: {
+        pressAction: {id: 'default'},
+        notification: {
+          data: {
+            navigationTarget: 'info',
+            link: 'https://example.com/show',
+            provider: 'vega',
+            poster: 'https://example.com/poster.jpg',
+          },
+        },
+      } as never,
+    });
+
+    expect(mockOpenInfoScreen).toHaveBeenCalledWith({
+      link: 'https://example.com/show',
+      provider: 'vega',
+      poster: 'https://example.com/poster.jpg',
+      refreshToken: expect.any(Number),
+    });
   });
 
   it('requests unknown-app permission before installing an update', async () => {

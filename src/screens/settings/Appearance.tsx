@@ -1,19 +1,65 @@
+import {SettingsSearchScrollView} from '../../components/ui/SettingsSearchTarget';
 import {useFocusEffect} from '@react-navigation/native';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import type {NativeStackScreenProps} from '@react-navigation/native-stack';
-import React, {useEffect, useCallback} from 'react';
-import {BackHandler, ScrollView, View} from 'react-native';
+import React, {useCallback, useState} from 'react';
+import {BackHandler, View} from 'react-native';
 import type {SettingsStackParamList} from '../../App';
 import AppearancePreference from './components/AppearancePreference';
+import {useFloatingTabBarInset} from '../../components/navigation/FloatingTabBarInsetContext';
+import SettingsChoiceDialog from '../../components/ui/SettingsChoiceDialog';
+import SettingsRow from '../../components/ui/SettingsRow';
+import SettingsSection from '../../components/ui/SettingsSection';
+import SettingsSwitchRow from '../../components/ui/SettingsSwitchRow';
+import {useSettingsTopBlur} from '../../components/ui/SettingsTopBlur';
 import AppText from '../../components/ui/Text';
 import {useM3Colors} from '../../theme/M3PaletteContext';
+import {useThemeBackdrop} from '../../theme/ThemeBackdropContext';
 import {TVFocusable, TVFocusGuide} from '../../components/tv';
 import {isTV} from '../../lib/tv';
+import useNavigationPreferencesStore from '../../lib/zustand/navigationPreferencesStore';
 
 type Props = NativeStackScreenProps<SettingsStackParamList, 'Appearance'>;
 
+const bottomBarStyles = [
+  {value: 'material', label: 'Material', description: 'Standard navigation bar'},
+  {value: 'glass', label: 'Glass', description: 'Floating, rounded navigation bar'},
+] as const;
+
+const glassSettingsSearchFallback = {
+  'Hide glass bar on subpages': 'Bottom bar style',
+};
+
 const Appearance = ({navigation}: Props) => {
   const colors = useM3Colors();
+  const ThemeBackdrop = useThemeBackdrop();
+  const floatingTabBarInset = useFloatingTabBarInset();
+  const {topInset, onScroll: handleTopBlurScroll, blurElement} = useSettingsTopBlur();
+  const [showBottomBarStyles, setShowBottomBarStyles] = useState(false);
+  const showTabBarLabels = useNavigationPreferencesStore(
+    state => state.showTabBarLabels,
+  );
+  const setShowTabBarLabels = useNavigationPreferencesStore(
+    state => state.setShowTabBarLabels,
+  );
+  const showHamburgerMenu = useNavigationPreferencesStore(
+    state => state.showHamburgerMenu,
+  );
+  const setShowHamburgerMenu = useNavigationPreferencesStore(
+    state => state.setShowHamburgerMenu,
+  );
+  const glassTabBar = useNavigationPreferencesStore(state => state.glassTabBar);
+  const setGlassTabBar = useNavigationPreferencesStore(state => state.setGlassTabBar);
+  const hideGlassTabBarInSubpages = useNavigationPreferencesStore(
+    state => state.hideGlassTabBarInSubpages,
+  );
+  const setHideGlassTabBarInSubpages = useNavigationPreferencesStore(
+    state => state.setHideGlassTabBarInSubpages,
+  );
+  const hideDownloadsTab = useNavigationPreferencesStore(state => state.hideDownloadsTab);
+  const setHideDownloadsTab = useNavigationPreferencesStore(state => state.setHideDownloadsTab);
+  const showContinueWatching = useNavigationPreferencesStore(state => state.showContinueWatching);
+  const setShowContinueWatching = useNavigationPreferencesStore(state => state.setShowContinueWatching);
 
   // Register only while this screen is focused. A hidden screen in a
   // mounted tab or stack must not swallow back presses.
@@ -31,12 +77,23 @@ const Appearance = ({navigation}: Props) => {
   );
 
   return (
-    <TVFocusGuide autoFocus={true} trapFocusRight={true} style={{flex: 1}}>
-      <ScrollView
+    <TVFocusGuide
+      autoFocus={true}
+      trapFocusRight={true}
+      style={{flex: 1, backgroundColor: colors.background}}>
+      <ThemeBackdrop />
+      <SettingsSearchScrollView
         focusable={false}
         accessible={false}
-        style={{backgroundColor: colors.background}}
-        contentContainerStyle={{padding: 20, paddingBottom: 40}}
+        searchFallback={glassTabBar ? undefined : glassSettingsSearchFallback}
+        style={{backgroundColor: 'transparent'}}
+        onScroll={handleTopBlurScroll}
+        scrollEventThrottle={16}
+        contentContainerStyle={{
+          paddingHorizontal: 20,
+          paddingTop: 20 + topInset,
+          paddingBottom: 40 + floatingTabBarInset,
+        }}
         showsVerticalScrollIndicator={false}>
         <View
           style={{alignItems: 'center', flexDirection: 'row', marginBottom: 24}}>
@@ -66,7 +123,65 @@ const Appearance = ({navigation}: Props) => {
           </AppText>
         </View>
         <AppearancePreference />
-      </ScrollView>
+        <SettingsSection title="Navigation">
+          {!isTV && (
+            <SettingsRow
+              title="Bottom bar style"
+              description={glassTabBar ? 'Glass' : 'Material'}
+              onPress={() => setShowBottomBarStyles(true)}
+            />
+          )}
+          {!isTV && glassTabBar && (
+            <SettingsSwitchRow
+              title="Hide glass bar on subpages"
+              description="Hide the floating Glass bar on detail and settings pages"
+              value={hideGlassTabBarInSubpages}
+              onValueChange={setHideGlassTabBarInSubpages}
+            />
+          )}
+          <SettingsSwitchRow
+            title="Tab bar labels"
+            description="Show destination names below navigation icons"
+            value={showTabBarLabels}
+            onValueChange={setShowTabBarLabels}
+          />
+          <SettingsSwitchRow
+            title="Hide downloads tab"
+            description="Move Downloads from the tab bar to Settings"
+            value={hideDownloadsTab}
+            onValueChange={setHideDownloadsTab}
+            divider={false}
+          />
+        </SettingsSection>
+        <SettingsSection title="Home">
+          <SettingsSwitchRow
+            title="Hamburger menu"
+            description="Show the provider menu button on Home"
+            value={showHamburgerMenu}
+            onValueChange={setShowHamburgerMenu}
+          />
+          <SettingsSwitchRow
+            title="Continue watching"
+            description="Show the Continue watching row on Home. Playback positions are still saved."
+            value={showContinueWatching}
+            onValueChange={setShowContinueWatching}
+            divider={false}
+          />
+        </SettingsSection>
+      </SettingsSearchScrollView>
+      {blurElement}
+      {showBottomBarStyles && (
+        <SettingsChoiceDialog
+          title="Bottom bar style"
+          choices={bottomBarStyles}
+          selected={glassTabBar ? 'glass' : 'material'}
+          onSelect={style => {
+            setGlassTabBar(style === 'glass');
+            setShowBottomBarStyles(false);
+          }}
+          onDismiss={() => setShowBottomBarStyles(false)}
+        />
+      )}
     </TVFocusGuide>
   );
 };

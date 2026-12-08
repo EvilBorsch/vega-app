@@ -88,7 +88,13 @@ index.android.bundle
 # Expo
 .expo
 dist/
+dist-ota/
+dist-ota-release/
 web-build/
+*private*.pem
+
+# Python
+__pycache__/
 
 # firebase
 google-services.json
@@ -96,3 +102,10 @@ google-services.json
 #env
 .env
 .env.*
+
+# Source-built and cached FFmpeg ARMv7 output
+.native/
+
+# iOS port generated output
+/artifacts/
+/dist-ios/

@@ -1,7 +1,7 @@
 import {scheduleWhenIdle} from '../lib/performance/idleWork';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import {useFocusEffect, useNavigation} from '@react-navigation/native';
+import {useFocusEffect, useIsFocused, useNavigation} from '@react-navigation/native';
 import type {NativeStackNavigationProp} from '@react-navigation/native-stack';
 import {StatusBar} from 'expo-status-bar';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
@@ -22,6 +22,7 @@ import type {WatchListStackParamList} from '../App';
 import MediaPosterCard from '../components/MediaPosterCard';
 import LibraryCollectionDialog from '../components/library/LibraryCollectionDialog';
 import LibraryIcon from '../components/library/LibraryIcon';
+import SettingsChoiceDialog from '../components/ui/SettingsChoiceDialog';
 import AppText from '../components/ui/Text';
 import {
   getItemCollectionIds,
@@ -36,15 +37,29 @@ import useWatchListStore from '../lib/zustand/watchListStore';
 import useLocalContentStore from '../lib/zustand/localContentStore';
 import {localLibraryItem} from '../lib/localContent/library';
 import {useM3Colors} from '../theme/M3PaletteContext';
+import {useThemeBackdrop} from '../theme/ThemeBackdropContext';
+import {isLightHex} from '../theme/seeds';
 import {isTV} from '../lib/tv';
 import {TVFocusable, TVFocusGuide} from '../components/tv';
 import {useTVFocusBorderColor} from '../lib/tv/useTVFocusBorderColor';
 import useTVNavigationStore from '../lib/zustand/tvNavigationStore';
+import {useFloatingTabBarInset} from '../components/navigation/FloatingTabBarInsetContext';
 
 /** Chip id for every saved title, across categories. */
 const ALL_FILTER = '__all__';
 /** Last selected chip, kept on this device only (not synced). */
 const SELECTED_FILTER_KEY = 'library-selected-filter';
+const LIBRARY_SORT_KEY = 'library-sort-order';
+const librarySortChoices = [
+  {value: 'recent', label: 'Recently saved', description: 'Keep the default Library order'},
+  {value: 'title-asc', label: 'Title A–Z', description: 'Sort alphabetically by title'},
+  {value: 'title-desc', label: 'Title Z–A', description: 'Sort in reverse alphabetical order'},
+] as const;
+type LibrarySort = (typeof librarySortChoices)[number]['value'];
+const titleCollator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base',
+});
 
 type EditorState =
   | {visible: false}
@@ -53,6 +68,10 @@ type EditorState =
 const Library = () => {
   const insets = useSafeAreaInsets();
   const colors = useM3Colors();
+  const ThemeBackdrop = useThemeBackdrop();
+  const isFocused = useIsFocused();
+  const statusBarStyle = isLightHex(colors?.background) ? 'dark' : 'light';
+  const floatingTabBarInset = useFloatingTabBarInset();
   const focusBorderColor = useTVFocusBorderColor();
   const {width: screenWidth} = useWindowDimensions();
   const [containerWidth, setContainerWidth] = useState(screenWidth);
@@ -69,6 +88,11 @@ const Library = () => {
   const [filter, setFilter] = useState<string>(
     () => mainStorage.getString(SELECTED_FILTER_KEY) || ALL_FILTER,
   );
+  const [sort, setSort] = useState<LibrarySort>(() => {
+    const saved = mainStorage.getString(LIBRARY_SORT_KEY);
+    return librarySortChoices.find(choice => choice.value === saved)?.value ?? 'recent';
+  });
+  const [sortPickerVisible, setSortPickerVisible] = useState(false);
   const [editor, setEditor] = useState<EditorState>({visible: false});
   const [selectedLinks, setSelectedLinks] = useState<Set<string>>(new Set());
   const [isSelectionModeActive, setIsSelectionModeActive] = useState(false);
@@ -85,6 +109,7 @@ const Library = () => {
 
   const updateNode = useCallback(
     (ref: React.RefObject<View | null>, setNode: (handle: number) => void) => {
+      if (!isTV) return;
       if (ref.current) {
         const handle = findNodeHandle(ref.current);
         if (handle) {
@@ -132,15 +157,20 @@ const Library = () => {
     }
     return result;
   }, [watchList, existingIds]);
-  // Newest first, like other streaming apps' "My List".
   const visibleItems = useMemo(() => {
     const items = activeCollection
       ? watchList.filter(item =>
           getItemCollectionIds(item, existingIds).includes(activeCollection.id),
         )
       : watchList;
-    return [...items].reverse();
-  }, [watchList, activeCollection, existingIds]);
+    const sorted = [...items].reverse();
+    if (sort === 'recent') return sorted;
+
+    const direction = sort === 'title-asc' ? 1 : -1;
+    return sorted.sort(
+      (a, b) => direction * titleCollator.compare(a.title, b.title),
+    );
+  }, [watchList, activeCollection, existingIds, sort]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -151,6 +181,7 @@ const Library = () => {
     return () => clearTimeout(t);
   }, [
     visibleItems.length,
+    sort,
     filter,
     collections.length,
     isSelectionModeActive,
@@ -373,7 +404,7 @@ const Library = () => {
           <TVFocusable
             key={chip.id}
             ref={selected ? activeChipRef : undefined}
-            onLayout={selected ? updateActiveChipNode : undefined}
+            onLayout={isTV && selected ? updateActiveChipNode : undefined}
             accessibilityRole="tab"
             accessibilityState={{selected}}
             accessibilityLabel={`${chip.name}, ${chip.count} titles`}
@@ -472,7 +503,7 @@ const Library = () => {
     return (
       <MediaPosterCard
         ref={index === 0 ? firstCardRef : undefined}
-        onLayout={index === 0 ? updateFirstCardNode : undefined}
+        onLayout={isTV && index === 0 ? updateFirstCardNode : undefined}
         title={item.title}
         poster={item.poster}
         width={itemWidth}
@@ -512,7 +543,8 @@ const Library = () => {
         backgroundColor: colors.background,
         paddingTop: isTV ? 0 : insets.top,
       }}>
-      <StatusBar />
+      <ThemeBackdrop />
+      {isFocused && <StatusBar style={statusBarStyle} />}
 
       {/* Top Selection Header Toolbar */}
       {isSelectionMode ? (
@@ -586,7 +618,7 @@ const Library = () => {
         </View>
       ) : (
         <View
-          className="w-full bg-m3-background"
+          className="w-full"
           style={{
             paddingTop: Platform.OS === 'android' ? (isTV ? 4 : 15) : 0,
           }}
@@ -616,6 +648,22 @@ const Library = () => {
               </AppText>
               <View
                 style={{alignItems: 'center', flexDirection: 'row', gap: 8}}>
+                <TVFocusable
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    'Sort titles, ' +
+                    librarySortChoices.find(choice => choice.value === sort)?.label
+                  }
+                  onPress={() => setSortPickerVisible(true)}
+                  borderRadius={18}
+                  focusBorderColor={focusBorderColor}
+                  style={{
+                    padding: 8,
+                    borderRadius: 18,
+                    backgroundColor: colors.surfaceContainerHigh,
+                  }}>
+                  <MaterialCommunityIcons name="sort" size={22} color={colors.primary} />
+                </TVFocusable>
                 <TVFocusable
                   accessibilityRole="button"
                   accessibilityLabel="Local content"
@@ -653,7 +701,7 @@ const Library = () => {
                 {visibleItems.length > 0 ? (
                   <TVFocusable
                     ref={selectButtonRef}
-                    onLayout={updateSelectButtonNode}
+                    onLayout={isTV ? updateSelectButtonNode : undefined}
                     accessibilityRole="button"
                     accessibilityLabel="Select items"
                     nextFocusRight={selectButtonNode ?? undefined}
@@ -723,7 +771,7 @@ const Library = () => {
             }
             contentContainerStyle={{
               paddingTop: isSelectionMode ? 14 : 0,
-              paddingBottom: isSelectionMode ? 120 : 50,
+              paddingBottom: (isSelectionMode ? 120 : 50) + floatingTabBarInset,
             }}
             removeClippedSubviews={false}
             showsVerticalScrollIndicator={false}
@@ -767,7 +815,7 @@ const Library = () => {
       {isSelectionMode ? (
         <View
           style={{
-            bottom: isTV ? 20 : 24,
+            bottom: isTV ? 20 : 24 + floatingTabBarInset,
             left: isTV ? 24 : 16,
             position: 'absolute',
             right: isTV ? 48 : 16,
@@ -883,6 +931,20 @@ const Library = () => {
           </View>
         </View>
       ) : null}
+
+      {sortPickerVisible && (
+        <SettingsChoiceDialog
+          title="Sort Library"
+          choices={librarySortChoices}
+          selected={sort}
+          onSelect={value => {
+            mainStorage.setString(LIBRARY_SORT_KEY, value);
+            setSort(value);
+            setSortPickerVisible(false);
+          }}
+          onDismiss={() => setSortPickerVisible(false)}
+        />
+      )}
 
       <LibraryCollectionDialog
         visible={editor.visible}

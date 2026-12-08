@@ -1,5 +1,5 @@
 import {MaterialCommunityIcons} from '@expo/vector-icons';
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {
   Keyboard,
   KeyboardAvoidingView,
@@ -17,51 +17,69 @@ import {useM3Colors} from '../../../theme/M3PaletteContext';
 import {readableOnColor} from '../../../theme/seeds';
 import {useTVFocusBorderColor} from '../../../lib/tv/useTVFocusBorderColor';
 import {isTV} from '../../../lib/tv';
+import {isPlayStoreBuild} from '../../../lib/appBuildConfig';
 
 interface AddSourceModalProps {
   visible: boolean;
   initialValue?: string;
   // GitHub token from the add source intent. Selects "Private" when set.
   initialToken?: string;
+  importingFile?: boolean;
   onClose: () => void;
   // token is undefined for a public source.
   onAdd: (value: string, token?: string) => void;
+  onImportFile?: () => void | Promise<void>;
 }
 
 export const AddSourceModal: React.FC<AddSourceModalProps> = ({
   visible,
   initialValue,
   initialToken,
+  importingFile = false,
   onClose,
   onAdd,
+  onImportFile,
 }) => {
   const colors = useM3Colors();
   const focusBorderColor = useTVFocusBorderColor();
-  const [inputValue, setInputValue] = useState('');
+  const isPlayStore = isPlayStoreBuild();
+  const inputValueRef = useRef(initialValue || '');
+  const [inputDefaultValue, setInputDefaultValue] = useState(initialValue || '');
+  const [inputResetKey, setInputResetKey] = useState(0);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [isInputFocused, setIsInputFocused] = useState(false);
   const [isPrivate, setIsPrivate] = useState(false);
-  const [token, setToken] = useState('');
+  const tokenRef = useRef(initialToken || '');
+  const [tokenDefaultValue, setTokenDefaultValue] = useState(initialToken || '');
+  const [tokenResetKey, setTokenResetKey] = useState(0);
   const [showToken, setShowToken] = useState(false);
   const [isTokenFocused, setIsTokenFocused] = useState(false);
 
   useEffect(() => {
     if (visible && initialValue) {
-      setInputValue(initialValue);
+      inputValueRef.current = initialValue;
+      setInputDefaultValue(initialValue);
+      setInputResetKey(k => k + 1);
     }
   }, [visible, initialValue]);
 
   useEffect(() => {
     if (visible && initialToken) {
       setIsPrivate(true);
-      setToken(initialToken);
+      tokenRef.current = initialToken;
+      setTokenDefaultValue(initialToken);
+      setTokenResetKey(k => k + 1);
     }
   }, [visible, initialToken]);
 
   const resetForm = () => {
-    setInputValue('');
+    inputValueRef.current = '';
+    setInputDefaultValue('');
+    setInputResetKey(k => k + 1);
     setIsPrivate(false);
-    setToken('');
+    tokenRef.current = '';
+    setTokenDefaultValue('');
+    setTokenResetKey(k => k + 1);
     setShowToken(false);
   };
 
@@ -91,9 +109,9 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
   };
 
   const handleConfirm = () => {
-    const trimmed = inputValue.trim();
+    const trimmed = inputValueRef.current.trim();
     if (trimmed) {
-      onAdd(trimmed, isPrivate ? token : undefined);
+      onAdd(trimmed, isPrivate ? tokenRef.current : undefined);
       resetForm();
     }
   };
@@ -223,23 +241,28 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
               here
             </Text>
           </Text>
-          <Text
-            className="text-sm mt-[4px]"
-            style={{color: colors.onSurfaceVariant, lineHeight: 20}}>
-            or join Discord for support{' '}
+          {!isPlayStore && (
             <Text
-              accessibilityRole="link"
-              style={{color: '#38BDF8', fontSize: 14, lineHeight: 20}}
-              onPress={() => Linking.openURL(socialLinks.discord)}>
-              Discord
+              className="text-sm mt-[4px]"
+              style={{color: colors.onSurfaceVariant, lineHeight: 20}}>
+              or join Discord for support{' '}
+              <Text
+                accessibilityRole="link"
+                style={{color: '#38BDF8', fontSize: 14, lineHeight: 20}}
+                onPress={() => Linking.openURL(socialLinks.discord)}>
+                Discord
+              </Text>
             </Text>
-          </Text>
+          )}
           <TextInput
-            className="h-14 px-4 mt-4"
+            key={`source-${inputResetKey}`}
             focusable={true}
             onFocus={() => setIsInputFocused(true)}
             onBlur={() => setIsInputFocused(false)}
             style={{
+              height: 56,
+              paddingHorizontal: 16,
+              marginTop: 16,
               backgroundColor: colors.surfaceContainerHighest,
               borderColor: isInputFocused ? focusBorderColor : colors.outlineVariant,
               borderRadius: 18,
@@ -249,8 +272,10 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
             placeholder="author, author@cb or repo URL"
             placeholderTextColor={colors.onSurfaceVariant}
             selectionColor={colors.primary}
-            value={inputValue}
-            onChangeText={setInputValue}
+            defaultValue={inputDefaultValue}
+            onChangeText={text => {
+              inputValueRef.current = text;
+            }}
             onSubmitEditing={handleConfirm}
             autoCapitalize="none"
             autoCorrect={false}
@@ -263,11 +288,14 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
             <>
               <View className="flex-row items-center gap-2 mt-3">
                 <TextInput
-                  className="h-14 px-4 flex-1"
+                  key={`token-${tokenResetKey}`}
                   focusable={true}
                   onFocus={() => setIsTokenFocused(true)}
                   onBlur={() => setIsTokenFocused(false)}
                   style={{
+                    height: 56,
+                    paddingHorizontal: 16,
+                    flex: 1,
                     backgroundColor: colors.surfaceContainerHighest,
                     borderColor: isTokenFocused
                       ? focusBorderColor
@@ -279,8 +307,10 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
                   placeholder="Access token"
                   placeholderTextColor={colors.onSurfaceVariant}
                   selectionColor={colors.primary}
-                  value={token}
-                  onChangeText={setToken}
+                  defaultValue={tokenDefaultValue}
+                  onChangeText={text => {
+                    tokenRef.current = text;
+                  }}
                   onSubmitEditing={handleConfirm}
                   secureTextEntry={!showToken}
                   autoCapitalize="none"
@@ -315,6 +345,37 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
                 device.
               </Text>
             </>
+          )}
+          {onImportFile && (
+            <TVFocusable
+              accessibilityRole="button"
+              accessibilityLabel="Import providers from JSON file"
+              disabled={importingFile}
+              onPress={onImportFile}
+              borderRadius={16}
+              focusScale={1.04}
+              style={{
+                height: 46,
+                marginTop: 12,
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8,
+                backgroundColor: colors.surfaceContainerHighest,
+                borderColor: colors.outlineVariant,
+                borderRadius: 16,
+                borderWidth: 1,
+                opacity: importingFile ? 0.6 : 1,
+              }}>
+              <MaterialCommunityIcons
+                name="file-import-outline"
+                size={18}
+                color={colors.primary}
+              />
+              <Text className="font-medium" style={{color: colors.onSurface}}>
+                {importingFile ? 'Importing JSON...' : 'Import from JSON file'}
+              </Text>
+            </TVFocusable>
           )}
           <View className="flex-row gap-2 mt-4">
             <TVFocusable

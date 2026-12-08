@@ -10,6 +10,25 @@ const {
 
 function withCustomNativeModules(config) {
   config = withProjectBuildGradle(config, cfg => {
+    const frescoMarker = '// Vega: Fresco image reference lifetime fix (issue #637).';
+    if (!cfg.modResults.contents.includes(frescoMarker)) {
+      // RN 0.86 still selects 3.6.0. Fresco 3.7.0 includes upstream #2839:
+      // read image info before drawable callbacks can close its reference.
+      // Align the entire group, including optional GIF/WebP and OkHttp modules.
+      cfg.modResults.contents += `
+${frescoMarker}
+allprojects {
+    configurations.configureEach {
+        resolutionStrategy.eachDependency { details ->
+            if (details.requested.group == 'com.facebook.fresco') {
+                details.useVersion '3.7.0'
+                details.because 'Fresco 3.7 fixes the closed image reference startup crash (#637)'
+            }
+        }
+    }
+}
+`;
+    }
     const marker = '// Vega: align Media3 with react-native-video and its FFmpeg decoder.';
     if (!cfg.modResults.contents.includes(marker)) {
       cfg.modResults.contents += `
@@ -59,15 +78,15 @@ allprojects {
       if (fs.existsSync(sourceDir)) {
         const files = fs.readdirSync(sourceDir);
         for (const file of files) {
-          if (file.endsWith('.kt')) {
+          if (file.endsWith('.kt') || file.endsWith('.java')) {
             const sourceFile = path.join(sourceDir, file);
             const targetFile = path.join(targetDir, file);
 
             // Read the file and update the package name
             let content = fs.readFileSync(sourceFile, 'utf8');
             content = content.replace(
-              /^package com\.vega$/m,
-              `package ${packageName}`,
+              /^package com\.vega(;?)$/m,
+              (_, terminator) => `package ${packageName}${terminator}`,
             );
             // Imports between these files must follow the package rename,
             // or variant builds (e.g. vega.app) cannot resolve com.vega.*.
@@ -88,6 +107,42 @@ allprojects {
         fs.cpSync(sourceJniDir, targetJniDir, {recursive: true});
       }
 
+      // Copy custom JNI C++ sources and ensure CMake builds vegaffmpegvideo
+      const sourceJniCppDir = path.join(projectRoot, 'native-src', 'android', 'jni', 'vega');
+      const targetJniDirRoot = path.join(projectRoot, 'android', 'app', 'src', 'main', 'jni');
+      const targetJniCppDir = path.join(targetJniDirRoot, 'vega');
+      if (fs.existsSync(sourceJniCppDir)) {
+        fs.mkdirSync(targetJniCppDir, {recursive: true});
+        const jniPackagePath = packagePath.replace(/\\/g, '/');
+        for (const file of fs.readdirSync(sourceJniCppDir)) {
+          if (file.endsWith('.cpp') || file.endsWith('.h')) {
+            let jniContent = fs.readFileSync(path.join(sourceJniCppDir, file), 'utf8');
+            jniContent = jniContent.replace(/com\/vega\/FfmpegVideoDecoder/g, `${jniPackagePath}/FfmpegVideoDecoder`);
+            fs.writeFileSync(path.join(targetJniCppDir, file), jniContent, 'utf8');
+          }
+        }
+        const cmakePath = path.join(targetJniDirRoot, 'CMakeLists.txt');
+        if (fs.existsSync(cmakePath)) {
+          let cmake = fs.readFileSync(cmakePath, 'utf8');
+          if (!cmake.includes('vegaffmpegvideo')) {
+            cmake +=
+              '\nadd_library(vegaffmpegvideo SHARED vega/vega_ffmpeg_video.cpp)\n' +
+              'target_compile_features(vegaffmpegvideo PRIVATE cxx_std_17)\n' +
+              'target_link_libraries(vegaffmpegvideo android log dl EGL GLESv2)\n';
+            fs.writeFileSync(cmakePath, cmake, 'utf8');
+          }
+        }
+      }
+
+      // Source-built ARMv7 FFmpegKit supplements the Maven artifact's 64-bit ABIs.
+      const armv7 = path.join(projectRoot, '.native', 'ffmpeg-armv7');
+      if (fs.existsSync(path.join(armv7, 'armeabi-v7a'))) {
+        fs.cpSync(path.join(armv7, 'armeabi-v7a'), path.join(targetJniDir, 'armeabi-v7a'), {recursive: true});
+        const licenses = path.join(armv7, 'licenses');
+        if (fs.existsSync(licenses)) fs.cpSync(licenses,
+          path.join(projectRoot, 'android/app/src/main/assets/ffmpeg-armv7'), {recursive: true});
+      }
+
       return cfg;
     },
   ]);
@@ -106,10 +161,14 @@ allprojects {
       'VideoThumbnailPackage()',
       'AmbientVideoPackage()',
       'VideoDecoderPackage()',
+      'ExternalAppsPackage()',
       'ProviderHttpPackage()',
       'RemoteDeliveryPackage()',
       'DlnaPackage()',
       'VideoIntentPackage()',
+      'AnimatedSplashPackage()',
+      'EpisodeCheckPackage()',
+      'TvCursorPackage()',
     ];
 
     for (const pkg of packagesToAdd) {
@@ -150,6 +209,40 @@ allprojects {
     return cfg;
   });
 
+  // 2b. Survive prebuild: RN 0.86 asserts when onHostPause sees a stale activity.
+  // That assertion is fatal in release builds, so force the skip flag on.
+  config = withMainApplication(config, cfg => {
+    let contents = cfg.modResults.contents;
+    const hostPauseMarker =
+      'ReactNativeFeatureFlags.dangerouslyForceOverride';
+    if (!contents.includes(hostPauseMarker)) {
+      for (const importLine of [
+        'import com.facebook.react.internal.featureflags.ReactNativeFeatureFlags',
+        'import com.facebook.react.internal.featureflags.ReactNativeNewArchitectureFeatureFlagsDefaults',
+      ]) {
+        if (!contents.includes(importLine)) {
+          contents = contents.replace(
+            /^(package .+\n)/m,
+            match => `${match}\n${importLine}\n`,
+          );
+        }
+      }
+      // Must run after loadReactNative: it initializes SoLoader and already
+      // calls override() once, and override() cannot be called twice.
+      contents = contents.replace(
+        /loadReactNative\(this\)\n/,
+        match => `${match}    ReactNativeFeatureFlags.dangerouslyForceOverride(
+      object : ReactNativeNewArchitectureFeatureFlagsDefaults() {
+        override fun skipActivityIdentityAssertionOnHostPause(): Boolean = true
+      },
+    )
+`,
+      );
+    }
+    cfg.modResults.contents = contents;
+    return cfg;
+  });
+
   // 3. Add necessary dependencies to app/build.gradle
   config = withAppBuildGradle(config, cfg => {
     let contents = cfg.modResults.contents;
@@ -182,7 +275,28 @@ allprojects {
       );
     }
 
+    // The authenticated preview extractor uses Media3's callback future adapter.
+    if (!contents.includes('androidx.concurrent:concurrent-futures')) {
+      contents = contents.replace(
+        /dependencies\s*\{/,
+        match => `${match}\n    implementation 'androidx.concurrent:concurrent-futures:1.2.0'\n`,
+      );
+    }
+
     // Read the active player and rendering surface for confirmed HDR status.
+    if (!contents.includes('androidx.work:work-runtime-ktx')) {
+      contents = contents.replace(
+        /dependencies\s*\{/,
+        match => `${match}\n    implementation 'androidx.work:work-runtime-ktx:2.10.0'\n`,
+      );
+    }
+
+    if (!contents.includes('androidx.webkit:webkit')) {
+      contents = contents.replace(
+        /dependencies\s*\{/,
+        match => `${match}\n    implementation 'androidx.webkit:webkit:1.14.0'\n`,
+      );
+    }
     if (!contents.includes('androidx.media3:media3-ui')) {
       contents = contents.replace(
         /dependencies\s*\{/,
@@ -210,9 +324,34 @@ allprojects {
       contents = contents.replace(
         /dependencies\s*\{/,
         match =>
-          `${match}\n    implementation 'dev.ffmpegkit-maintained:ffmpeg-kit-https:8.1.8'\n`,
+          `${match}\n    implementation 'dev.ffmpegkit-maintained:ffmpeg-kit-https:8.1.9'\n`,
       );
     }
+
+    // Keep pre-existing native projects aligned with the source-built JNI API.
+    contents = contents.replace(/dev\.ffmpegkit-maintained:ffmpeg-kit-https:[^'"\s]+/g,
+      'dev.ffmpegkit-maintained:ffmpeg-kit-https:8.1.9');
+    const armv7Guard = '// Vega: require complete ARMv7 FFmpegKit in release builds';
+    // Migrate the old unconditional check in an existing Expo prebuild.
+    contents = contents.replace(
+      /(def verifyFfmpegArmv7 = tasks.register\('verifyFfmpegArmv7'\) \{\r?\n)(    doLast)/,
+      "$1    onlyIf { android.defaultConfig.ndk.abiFilters.contains('armeabi-v7a') }\n$2",
+    );
+    if (!contents.includes(armv7Guard)) contents += `
+${armv7Guard}
+def verifyFfmpegArmv7 = tasks.register('verifyFfmpegArmv7') {
+    onlyIf { android.defaultConfig.ndk.abiFilters.contains('armeabi-v7a') }
+    doLast {
+        ['ffmpegkit', 'ffmpegkit_abidetect', 'avcodec', 'avformat', 'avutil', 'avfilter', 'avdevice', 'swresample', 'swscale'].each { name ->
+            def library = file("src/main/jniLibs/armeabi-v7a/lib" + name + ".so")
+            if (!library.isFile()) throw new GradleException("Missing ARMv7 FFmpegKit: " + library + ". Run bash scripts/build-ffmpeg-armv7.sh before Expo prebuild.")
+        }
+    }
+}
+tasks.configureEach { task ->
+    if (task.name.startsWith('merge') && task.name.endsWith('ReleaseNativeLibs')) task.dependsOn(verifyFfmpegArmv7)
+}
+`;
 
     if (!contents.includes('libtorrent4j:2.1.0-39')) {
       contents = contents.replace(
@@ -228,6 +367,16 @@ allprojects {
 
   // 4. Ensure RemoteDeliveryService is declared in AndroidManifest.xml
   config = withAndroidManifest(config, cfg => {
+    const manifest = cfg.modResults.manifest;
+    if (!manifest.queries) manifest.queries = [];
+    if (!manifest.queries[0]) manifest.queries[0] = {};
+    const queries = manifest.queries[0];
+    if (!queries.intent) queries.intent = [];
+    for (const [scheme, mime] of [['https', 'video/*'], ['http', 'video/*'], ['content', 'video/*'], ['https', 'application/octet-stream'], ['http', 'application/octet-stream'], ['magnet', null]]) {
+      if (!queries.intent.some(item => item.data?.some(data => data.$?.['android:scheme'] === scheme && (data.$?.['android:mimeType'] || null) === mime))) {
+        queries.intent.push({action: [{$: {'android:name': 'android.intent.action.VIEW'}}], data: [{$: {'android:scheme': scheme, ...(mime ? {'android:mimeType': mime} : {})}}]});
+      }
+    }
     const app = cfg.modResults.manifest.application?.[0];
     if (app) {
       if (!app.service) app.service = [];
@@ -249,6 +398,20 @@ allprojects {
         s => s.$ && (s.$['android:name'] === serviceName || s.$['android:name'] === 'com.vega.RemoteDeliveryService'),
       );
       if (deliveryService) deliveryService.$['android:stopWithTask'] = 'false';
+      const proxyServiceName = '.CommonProxyService';
+      const proxyExists = app.service.some(
+        s => s.$ && (s.$['android:name'] === proxyServiceName || s.$['android:name'] === 'com.vega.CommonProxyService'),
+      );
+      if (!proxyExists) {
+        app.service.push({
+          $: {
+            'android:name': proxyServiceName,
+            'android:exported': 'false',
+            'android:foregroundServiceType': 'dataSync',
+            'android:stopWithTask': 'false',
+          },
+        });
+      }
     }
     return cfg;
   });

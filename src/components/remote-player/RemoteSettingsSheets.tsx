@@ -38,7 +38,7 @@ const qualityDetail = (q: RemoteQuality): string =>
         ? `${(q.bitrate / 1e6).toFixed(1)} Mbps`
         : `${Math.round(q.bitrate / 1e3)} kbps`
       : undefined,
-    q.width && q.height ? `${q.width}Ã—${q.height}` : q.resolution,
+    q.width && q.height ? `${q.width}×${q.height}` : q.resolution,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -460,7 +460,7 @@ export const RemoteSettingsSheets: React.FC<RemoteSettingsSheetsProps> = ({
         return (
           <>
             {audioTracks.length === 0 ? (
-              <RemoteSheetEmpty text="Reading audio tracksâ€¦" />
+              <RemoteSheetEmpty text="Reading audio tracks…" />
             ) : (
               audioTracks.map((track, i) => {
                 const language = languageLabel(track.language);
@@ -552,7 +552,7 @@ export const RemoteSettingsSheets: React.FC<RemoteSettingsSheetsProps> = ({
                 <RemoteSheetOption
                   icon="earth"
                   title="Search subtitles online"
-                  supportingText="Find a subtitle from OpenSubtitles"
+                  supportingText="Find subtitles for this video"
                   onPress={open}
                 />
               )}

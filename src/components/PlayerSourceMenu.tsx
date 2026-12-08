@@ -5,6 +5,7 @@ import StreamFilterControls from './StreamFilterControls';
 import {FlatList, ScrollView, Text, View} from 'react-native';
 import type {Stream} from '../lib/providers/types';
 import {isTV} from '../lib/tv/constants';
+import {serverLabels} from '../lib/player/serverLabels';
 import PlayerMenuRow from './PlayerMenuRow';
 
 type Item = {
@@ -58,7 +59,7 @@ const SourceRow = memo(
 );
 
 const itemKey = (item: Item) => item.key;
-const columnStyle = {flex: 1};
+const columnStyle = {flex: 1, minHeight: 0};
 const columnContent = {paddingHorizontal: 4, paddingBottom: 8};
 
 type ColumnProps = {
@@ -72,6 +73,7 @@ type ColumnProps = {
   preferredRef?: React.RefObject<View | null>;
   onSelect: (item: Item) => void;
   onTVFocus: () => void;
+  stacked?: boolean;
 };
 
 const MenuColumn = memo(
@@ -86,6 +88,7 @@ const MenuColumn = memo(
     preferredRef,
     onSelect,
     onTVFocus,
+    stacked,
   }: ColumnProps) => {
     const focusKey = preferredKey ?? selectedKey;
     const renderItem = useCallback(
@@ -103,11 +106,21 @@ const MenuColumn = memo(
     );
     const header = (
       <>
-        <Text className="mb-2 text-center text-white text-lg font-extrabold">
+        <Text
+          className={
+            stacked
+              ? 'mb-1.5 px-1 text-xs font-bold uppercase tracking-wider text-white/65'
+              : 'mb-2 text-center text-xs font-bold uppercase tracking-wider text-white/70'
+          }>
           {title}
         </Text>
         {message ? (
-          <Text className="mb-2 text-center text-xs text-white/70">
+          <Text
+            className={
+              stacked
+                ? 'mb-2 px-1 text-xs text-white/65'
+                : 'mb-2 text-center text-xs text-white/65'
+            }>
             {message}
           </Text>
         ) : null}
@@ -159,6 +172,7 @@ type Props = {
   onSelectQuality: (index: number) => void;
   onSelectLocal: () => unknown;
   onTVFocus: () => void;
+  portrait?: boolean;
 };
 
 const PlayerSourceMenu = memo(
@@ -178,18 +192,23 @@ const PlayerSourceMenu = memo(
     onSelectQuality,
     onSelectLocal,
     onTVFocus,
+    portrait = false,
   }: Props) => {
     const [qualityFilters, setQualityFilters] = useState<string[]>([]);
     const [languageFilters, setLanguageFilters] = useState<string[]>([]);
     const filteredStreams = useMemo(() => filterStreams(streams, qualityFilters, languageFilters), [streams, qualityFilters, languageFilters]);
     const servers = useMemo(
-      () =>
-        filteredStreams.map((stream, index): Item => {
+      () => {
+        const labels = serverLabels(filteredStreams);
+        return filteredStreams.map((stream, index): Item => {
           const rawTags = Array.isArray(stream.tags)
             ? stream.tags
             : typeof stream.tag === 'string'
               ? [stream.tag]
               : [];
+          const subtitleCount = Array.isArray(stream.subtitles)
+            ? stream.subtitles.length
+            : 0;
           const tags = rawTags
             .map(tag => (typeof tag === 'string' ? badgeLabel(tag.trim()) : ''))
             .filter(
@@ -197,15 +216,31 @@ const PlayerSourceMenu = memo(
                 tag &&
                 tag.toLowerCase() !== stream.quality?.trim().toLowerCase(),
             );
+          if (subtitleCount > 0) {
+            tags.push(`CC ${subtitleCount}`);
+          }
+          if (stream.drm?.type) {
+            tags.push(stream.drm.type.toUpperCase());
+          }
+          const detailParts = [
+            labels[index]?.detail,
+            stream.type ? stream.type.toUpperCase() : undefined,
+            subtitleCount > 0
+              ? `${subtitleCount} ${subtitleCount === 1 ? 'subtitle' : 'subtitles'}`
+              : undefined,
+          ].filter(Boolean);
           return {
             key: `${index}:${stream.link}`,
-            title: stream.server || `Server ${index + 1}`,
+            ...labels[index],
+            detail:
+              detailParts.length > 0 ? detailParts.join(' · ') : undefined,
             quality: stream.quality,
             tags: tags.length ? tags : undefined,
             icon: 'dns',
             stream,
           };
-        }),
+        });
+      },
       [filteredStreams],
     );
     const qualities = useMemo(() => {
@@ -237,7 +272,10 @@ const PlayerSourceMenu = memo(
         items.unshift({
           key: '1000',
           title: 'Auto',
-          detail: selectedQualityIndex === 1000 && activeResolution ? `Adaptive bitrate · ${activeResolution}` : 'Adaptive bitrate',
+          detail:
+            selectedQualityIndex === 1000 && activeResolution
+              ? `Adaptive bitrate · ${activeResolution}`
+              : 'Adaptive bitrate',
           icon: 'video-settings',
           qualityIndex: 1000,
         });
@@ -277,16 +315,81 @@ const PlayerSourceMenu = memo(
     );
     const preferredServerKey = selectedServerKey || servers[0]?.key || '';
 
+    const qualityMessage =
+      videoTracks.length === 0
+        ? videoLoaded
+          ? 'No quality options reported for this stream'
+          : 'Loading video tracks...'
+        : videoTracks.length === 1
+          ? 'This stream has a single quality'
+          : undefined;
+
+    const serverMessage = loading
+      ? 'Loading online servers...'
+      : servers.length
+        ? undefined
+        : 'No matching sources. Change filters.';
+
+    if (portrait && !isTV) {
+      return (
+        <View style={{flex: 1, minHeight: 0, width: '100%', paddingHorizontal: 8}}>
+          <View style={{maxHeight: '44%', minHeight: 92}}>
+            <MenuColumn
+              items={qualities}
+              selectedKey={String(selectedQualityIndex)}
+              title="Quality"
+              message={qualityMessage}
+              accentColor={accentColor}
+              onSelect={selectQuality}
+              onTVFocus={onTVFocus}
+              stacked
+            />
+          </View>
+          <View
+            style={{
+              height: 1,
+              backgroundColor: 'rgba(255,255,255,0.1)',
+              marginVertical: 8,
+            }}
+          />
+          <View style={{flex: 1, minHeight: 0}}>
+            {streams.length > 1 && (
+              <StreamFilterControls
+                streams={streams}
+                qualities={qualityFilters}
+                languages={languageFilters}
+                onQualities={setQualityFilters}
+                onLanguages={setLanguageFilters}
+              />
+            )}
+            <MenuColumn
+              items={servers}
+              selectedKey={selectedServerKey}
+              preferredKey={preferredServerKey}
+              title="Server"
+              message={serverMessage}
+              footer={local}
+              accentColor={accentColor}
+              preferredRef={preferredRef}
+              onSelect={selectServer}
+              onTVFocus={onTVFocus}
+              stacked
+            />
+          </View>
+        </View>
+      );
+    }
+
     return (
-      <View className="flex-row w-full h-full p-1 px-4">
-        <View style={{flex: 1}}>
+      <View className="flex-row w-full h-full p-1 px-3">
+        <View style={{flex: 1, minHeight: 0}}>
         {streams.length > 1 && <StreamFilterControls streams={streams} qualities={qualityFilters} languages={languageFilters} onQualities={setQualityFilters} onLanguages={setLanguageFilters} />}
         <MenuColumn
           items={servers}
           selectedKey={selectedServerKey}
           preferredKey={preferredServerKey}
           title="Server"
-          message={loading ? 'Loading online servers...' : servers.length ? undefined : 'No matching sources. Change filters.'}
+          message={serverMessage}
           footer={local}
           accentColor={accentColor}
           preferredRef={preferredRef}
@@ -298,22 +401,14 @@ const PlayerSourceMenu = memo(
           style={{
             width: 1,
             backgroundColor: 'rgba(255,255,255,0.1)',
-            marginHorizontal: 4,
+            marginHorizontal: 6,
           }}
         />
         <MenuColumn
           items={qualities}
           selectedKey={String(selectedQualityIndex)}
           title="Quality"
-          message={
-            videoTracks.length === 0
-              ? videoLoaded
-                ? 'No quality options reported for this stream'
-                : 'Loading video tracks...'
-              : videoTracks.length === 1
-                ? 'This stream has a single quality'
-                : undefined
-          }
+          message={qualityMessage}
           accentColor={accentColor}
           onSelect={selectQuality}
           onTVFocus={onTVFocus}

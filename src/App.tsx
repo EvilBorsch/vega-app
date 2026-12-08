@@ -1,3 +1,5 @@
+import {getPlayerOrientation} from './lib/player/playerOrientation';
+import type {SettingsSearchParams} from './components/ui/SettingsSearchTarget';
 import {
   navigationWorkListeners,
   beginUIInteraction,
@@ -21,7 +23,11 @@ import {
   NavigationContainer,
   createNavigationContainerRef,
 } from '@react-navigation/native';
-import {createBottomTabNavigator} from '@react-navigation/bottom-tabs';
+import {BlurTargetView} from 'expo-blur';
+import {
+  createBottomTabNavigator,
+  type BottomTabBarProps,
+} from '@react-navigation/bottom-tabs';
 import {createNativeStackNavigator} from '@react-navigation/native-stack';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import 'react-native-reanimated';
@@ -30,15 +36,18 @@ import WebView from './screens/WebView';
 import SearchResults from './screens/SearchResults';
 // import DisableProviders from './screens/settings/DisableProviders';
 import About, {checkForUpdate} from './screens/settings/About';
-import BootSplash from 'react-native-bootsplash';
+import {hideBootSplash, SPLASH_FALLBACK_HIDE_MS} from './lib/utils/bootSplash';
 import {SystemBars} from 'react-native-edge-to-edge';
+import {StatusBar} from 'expo-status-bar';
 import {enableFreeze, enableScreens} from 'react-native-screens';
 import Preferences from './screens/settings/Preference';
 import PlayerSettings from './screens/settings/PlayerSettings';
 import PlayerControlSettings from './screens/settings/PlayerControlSettings';
 import Appearance from './screens/settings/Appearance';
-import {M3ThemeProvider} from './theme/M3ThemeProvider';
-import {AppState, Linking, LogBox, useWindowDimensions} from 'react-native';
+import DataManagement from './screens/settings/DataManagement';
+import FollowedShows from './screens/settings/FollowedShows';
+import {M3ThemeProvider, useM3Colors, useM3HostTheme} from './theme/M3ThemeProvider';
+import {AppState, Linking, LogBox, Platform, useWindowDimensions, View} from 'react-native';
 import {vegaCastService} from './lib/remote/vegaCastService';
 import {EpisodeLink, Stream} from './lib/providers/types';
 import {
@@ -49,14 +58,28 @@ import Downloads from './screens/downloads/Downloads';
 import DownloadedDetails from './screens/downloads/DownloadedDetails';
 import SubtitlePreference from './screens/settings/SubtitleSettings';
 import Extensions from './screens/settings/Extensions';
-import Constants from 'expo-constants';
-import {settingsStorage} from './lib/storage';
+import {
+  getAppConfigVersion,
+  getEmbeddedAppExtra,
+  isPlayStoreBuild,
+} from './lib/appBuildConfig';
+import {settingsStorage, migrateWatchProgressFromCacheStorage} from './lib/storage';
+import {SettingsKeys} from './lib/storage/settingsKeys';
 import {syncParallelStreaming} from './lib/parallelStreaming';
 import {updateProvidersService} from './lib/services/UpdateProviders';
 import {extensionManager} from './lib/services/ExtensionManager';
 import {DEFAULT_PROVIDER_RETRY_DELAYS, retryWithDelays} from './lib/utils/retryWithDelays';
 import {extensionStorage} from './lib/storage/extensionStorage';
 import useContentStore from './lib/zustand/contentStore';
+import {checkStartupNotice} from './lib/services/startupNotice';
+import {
+  refreshRemoteDefaults,
+  shouldRefreshRemoteDefaults,
+} from './lib/services/remoteDefaults';
+import {
+  checkFollowedShowsIfDue,
+  syncEpisodeCheckSchedule,
+} from './lib/services/episodeCheckService';
 import {QueryClientProvider} from '@tanstack/react-query';
 import {queryClient} from './lib/client';
 import GlobalErrorBoundary from './components/GlobalErrorBoundary';
@@ -66,8 +89,10 @@ import WafWebViewDialog from './components/WafWebViewDialog';
 import VerificationConsentDialog from './components/VerificationConsentDialog';
 import ProviderSandboxHost from './components/ProviderSandboxHost';
 import {syncDohSettings} from './lib/services/dohService';
+import {subscribeNetworkBlockHints} from './lib/services/networkBlockHint';
 import {syncWarpSettings} from './lib/services/warpService';
 import {syncByeDpiSettings} from './lib/services/byeDpiService';
+import {checkForOtaUpdate} from './lib/services/otaUpdateService';
 import {
   getInitialSourceIntent,
   setPendingSourceToken,
@@ -80,14 +105,28 @@ import {
 } from './lib/downloadReconciliation';
 import useDownloadsStore from './lib/zustand/downloadsStore';
 import useNavigationPreferencesStore from './lib/zustand/navigationPreferencesStore';
+import useThemeStore from './lib/zustand/themeStore';
+import {syncTabVisibility, useTabVisibilityStore} from './lib/zustand/tabVisibilityStore';
 import {
   initializeSyncService,
   publishSyncManifest,
   syncFromSharedFolder,
 } from './lib/sync/syncService';
 import StreamingTabBar from './components/navigation/StreamingTabBar';
+import {
+  createTabBarOverlayStore,
+  TabBarOverlayOutlet,
+  TabBarOverlayPublisher,
+} from './components/navigation/TabBarOverlayHost';
+import {
+  FloatingTabBarInsetContext,
+  getGlassTabBarClearance,
+  isTabRouteOnSubpage,
+} from './components/navigation/FloatingTabBarInsetContext';
 import AppDialogHost from './components/AppDialogHost';
+import TitlePreviewHost from './components/TitlePreviewHost';
 import {RemoteVolumeToast} from './components/remote-player/RemoteVolumeToast';
+import useTitlePreviewStore from './lib/zustand/titlePreviewStore';
 import {
   getAnalytics,
   getCrashlytics,
@@ -95,11 +134,85 @@ import {
 } from './lib/utils/firebaseSafe';
 
 enableScreens(true);
-enableFreeze(true);
+// Freezing blurred React trees races with rapid iOS tab switching and can leave
+// nested stacks (such as Settings) blank until re-navigated.
+enableFreeze(Platform.OS !== 'ios');
+
+const NAVIGATION_PREF_KEYS = new Set<string>([
+  SettingsKeys.GLASS_TAB_BAR,
+  SettingsKeys.HIDE_GLASS_TAB_BAR_IN_SUBPAGES,
+  SettingsKeys.SHOW_TAB_BAR_LABELS,
+  SettingsKeys.HIDE_DOWNLOADS_TAB,
+  SettingsKeys.SHOW_CONTINUE_WATCHING,
+  SettingsKeys.SHOW_HERO_LIBRARY_BUTTON,
+  SettingsKeys.HIDE_ADULT_PROVIDERS,
+  SettingsKeys.HIDE_ADULT_FROM_CONTINUE_WATCHING,
+  SettingsKeys.HOLD_PREVIEW_ENABLED,
+  SettingsKeys.HOLD_PREVIEW_ONLY_WHILE_HOLDING,
+  SettingsKeys.SHOW_HAMBURGER_MENU,
+  'disableDrawer',
+]);
+
+const THEME_PREF_KEYS = new Set<string>([
+  SettingsKeys.PRIMARY_COLOR,
+  SettingsKeys.IS_CUSTOM_THEME,
+  SettingsKeys.ACCENT_SOURCE,
+  SettingsKeys.THEME_MODE,
+  SettingsKeys.THEME_BACKGROUND,
+]);
+
+const applyRemoteDefaultChanges = (changedKeys: string[]) => {
+  if (changedKeys.length === 0) {
+    return;
+  }
+  const changed = new Set(changedKeys);
+  if (changedKeys.some(key => NAVIGATION_PREF_KEYS.has(key))) {
+    useNavigationPreferencesStore.getState().syncFromStorage();
+  }
+  if (changedKeys.some(key => THEME_PREF_KEYS.has(key))) {
+    useThemeStore.setState({
+      primary: settingsStorage.getPrimaryColor(),
+      isCustom: settingsStorage.isCustomTheme(),
+      source: settingsStorage.getAccentSource(),
+      mode: settingsStorage.getThemeMode(),
+      backgroundStyle: settingsStorage.getBackgroundStyle(),
+    });
+  }
+  if (
+    changed.has(SettingsKeys.DOH_ENABLED) ||
+    changed.has(SettingsKeys.DOH_PROVIDER)
+  ) {
+    syncDohSettings().catch(e =>
+      console.warn('[DoH] Failed to sync settings:', e),
+    );
+  }
+  if (changed.has(SettingsKeys.WARP_ENABLED)) {
+    syncWarpSettings().catch(e =>
+      console.warn('[WARP] Failed to sync settings:', e),
+    );
+  }
+  if (changed.has(SettingsKeys.BYEDPI_ENABLED)) {
+    syncByeDpiSettings().catch(e =>
+      console.warn('[ByeDPI] Failed to sync settings:', e),
+    );
+  }
+  if (changed.has(SettingsKeys.PARALLEL_STREAMING)) {
+    syncParallelStreaming();
+  }
+  if (
+    changed.has(SettingsKeys.OPEN_VIDEOS_FROM_OTHER_APPS) &&
+    supportsVideoIntents
+  ) {
+    setVideoIntentsEnabled(settingsStorage.isOpenVideosFromOtherAppsEnabled())
+      .catch(error =>
+        console.warn('Failed to update video Open with support:', error),
+      );
+  }
+};
 
 export type HomeStackParamList = {
   Home: undefined;
-  Info: {link: string; provider?: string; poster?: string};
+  Info: {link: string; provider?: string; poster?: string; refreshToken?: number};
   ScrollList: {
     filter: string;
     title?: string;
@@ -117,6 +230,7 @@ export type RootStackParamList = {
           screen?: string;
           // Nested screen params, or a leaf screen's own params.
           params?: Record<string, unknown>;
+          initial?: boolean;
         };
       }
     | undefined;
@@ -152,33 +266,36 @@ export type SearchStackParamList = {
     providerValue?: string;
     isSearch: boolean;
   };
-  Info: {link: string; provider?: string; poster?: string};
+  Info: {link: string; provider?: string; poster?: string; refreshToken?: number};
   SearchResults: {filter: string; availableProviders?: string[]};
 };
 
 export type WatchListStackParamList = {
   LocalContent: {editId?: string; collectionId?: string} | undefined;
   WatchList: undefined;
-  Info: {link: string; provider?: string; poster?: string};
+  Info: {link: string; provider?: string; poster?: string; refreshToken?: number};
 };
 
 export type SettingsStackParamList = {
   Settings: undefined;
-  Appearance: undefined;
+  Appearance: SettingsSearchParams;
   DisableProviders: undefined;
-  About: undefined;
-  Preferences: undefined;
-  PlayerSettings: undefined;
+  About: SettingsSearchParams;
+  Preferences: SettingsSearchParams;
+  PlayerSettings: SettingsSearchParams;
   PlayerControlSettings: undefined;
-  SubTitlesPreferences: undefined;
+  SubTitlesPreferences: SettingsSearchParams;
   Extensions: {addSource?: string; requestId?: number} | undefined;
   DownloadsStack: undefined;
+  DataManagement: SettingsSearchParams;
+  FollowedShows: SettingsSearchParams;
+  Info: {link: string; provider?: string; poster?: string; refreshToken?: number};
 };
 
 export type DownloadsStackParamList = {
   Downloads: undefined;
-  DownloadedDetails: {groupId: string};
-  Info: {link: string; provider?: string; poster?: string};
+  DownloadedDetails: {groupId: string; localTitleId?: never} | {localTitleId: string; groupId?: never};
+  Info: {link: string; provider?: string; poster?: string; refreshToken?: number};
 };
 
 export type TabStackParamList = {
@@ -213,6 +330,9 @@ const openVideoIntent = (payload: VideoIntentPayload): void => {
   });
 };
 let pendingDownloadsNavigation = false;
+let pendingInfoNavigation:
+  | {link: string; provider?: string; poster?: string; refreshToken?: number}
+  | undefined;
 let pendingAddSource: SourceIntentPayload | undefined;
 
 LogBox.ignoreLogs([
@@ -230,11 +350,31 @@ export const openDownloadsScreen = (): void => {
   if (settingsStorage.hideDownloadsTab()) {
     navigationRef.navigate('TabStack', {
       screen: 'SettingsStack',
-      params: {screen: 'DownloadsStack'},
+      params: {screen: 'DownloadsStack', initial: false},
     });
     return;
   }
   navigationRef.navigate('TabStack', {screen: 'DownloadsStack'});
+};
+
+export const openInfoScreen = (params: {
+  link: string;
+  provider?: string;
+  poster?: string;
+  refreshToken?: number;
+}): void => {
+  if (!navigationRef.isReady()) {
+    pendingInfoNavigation = params;
+    return;
+  }
+  pendingInfoNavigation = undefined;
+  navigationRef.navigate('TabStack', {
+    screen: 'HomeStack',
+    params: {
+      screen: 'Info',
+      params,
+    },
+  });
 };
 
 // Opens Extensions with the add source dialog prefilled. The user still
@@ -252,6 +392,7 @@ const openAddSourceScreen = (payload: SourceIntentPayload): void => {
     params: {
       screen: 'Extensions',
       params: {addSource: payload.url, requestId},
+      initial: false,
     },
   });
 };
@@ -260,55 +401,53 @@ const stackScreenOptions = {
   headerShown: false,
   animation: 'ios_from_right',
   animationDuration: 200,
-  freezeOnBlur: true,
+  freezeOnBlur: Platform.OS !== 'ios',
 } as const;
+
+// Keep the top edge clear at y=0 so SoftTopBlur only appears when scrolling up.
+const menuStackScreenOptions = Platform.OS === 'ios' && !isTV
+  ? {...stackScreenOptions, scrollEdgeEffects: {top: 'hidden' as const}}
+  : stackScreenOptions;
 
 const rootStackScreenOptions = {
   ...stackScreenOptions,
   contentStyle: {backgroundColor: 'transparent'},
 } as const;
 
-const navigationTheme = {
-  fonts: {
-    regular: {
-      fontFamily: 'Inter_400Regular',
-      fontWeight: '400',
-    },
-    medium: {
-      fontFamily: 'Inter_500Medium',
-      fontWeight: '500',
-    },
-    bold: {
-      fontFamily: 'Inter_700Bold',
-      fontWeight: '700',
-    },
-    heavy: {
-      fontFamily: 'Inter_800ExtraBold',
-      fontWeight: '800',
-    },
+const NAVIGATION_FONTS = {
+  regular: {
+    fontFamily: 'Inter_400Regular',
+    fontWeight: '400' as const,
   },
-  dark: true,
-  colors: {
-    background: 'transparent',
-    card: 'black',
-    primary: '#E4E4E4',
-    text: 'white',
-    border: 'black',
-    notification: '#E4E4E4',
+  medium: {
+    fontFamily: 'Inter_500Medium',
+    fontWeight: '500' as const,
   },
-} as const;
+  bold: {
+    fontFamily: 'Inter_700Bold',
+    fontWeight: '700' as const,
+  },
+  heavy: {
+    fontFamily: 'Inter_800ExtraBold',
+    fontWeight: '800' as const,
+  },
+};
 
 const playerScreenOptions = ({route}: {route: {params?: object}}) => {
   const isRemotePortrait =
     !isTV &&
     (Boolean((route.params as any)?.alwaysCast) ||
       settingsStorage.isAlwaysCastMode());
+  const autoRotate = !isTV && settingsStorage.isPlayerAutoRotateEnabled();
   return {
-    orientation: isTV
-      ? ('landscape' as const)
-      : isRemotePortrait
-        ? ('portrait' as const)
-        : ('default' as const),
+    // Keep a horizontal seek near the iPhone's leading edge inside the player.
+    ...(Platform.OS === 'ios' && !isRemotePortrait ? {gestureEnabled: false} : {}),
+    orientation: getPlayerOrientation({
+      isTV,
+      remote: isRemotePortrait,
+      autoRotate,
+      manual: autoRotate ? null : settingsStorage.getPlayerManualOrientation(),
+    }),
     statusBarHidden: isTV || !isRemotePortrait,
     navigationBarHidden: isTV || !isRemotePortrait,
     autoHideHomeIndicator: isTV || !isRemotePortrait,
@@ -363,15 +502,40 @@ const settingsTabOptions = {
   tabBarIcon: makeTabIcon('cog', 'cog-outline'),
 };
 
-const renderTabBar = (props: React.ComponentProps<typeof StreamingTabBar>) => (
-  <StreamingTabBar {...props} />
-);
+function TabScreenInsetProvider({
+  children,
+  route,
+  navigation,
+  floatingTabBarInset,
+  hideGlassTabBarInSubpages,
+}: {
+  children: React.ReactNode;
+  route: TabScreenLayoutProps['route'];
+  navigation: TabScreenLayoutProps['navigation'];
+  floatingTabBarInset: number;
+  hideGlassTabBarInSubpages: boolean;
+}) {
+  const onSubpage = useTabVisibilityStore(state => state.subpages[route.key]);
+  const routeWithState = navigation
+    .getState()
+    ?.routes.find(item => item.key === route.key);
+  const hiddenOnSubpage =
+    hideGlassTabBarInSubpages &&
+    (onSubpage ?? isTabRouteOnSubpage(routeWithState ?? route));
+  const tabInset = hiddenOnSubpage ? 0 : floatingTabBarInset;
+
+  return (
+    <FloatingTabBarInsetContext.Provider value={tabInset}>
+      {children}
+    </FloatingTabBarInsetContext.Provider>
+  );
+}
 
 function HomeStackScreen() {
   return (
     <HomeStack.Navigator
       screenListeners={navigationWorkListeners}
-      screenOptions={stackScreenOptions}>
+      screenOptions={menuStackScreenOptions}>
       <HomeStack.Screen name="Home" component={Home} />
       <HomeStack.Screen name="Info" component={Info} />
       <HomeStack.Screen name="ScrollList" component={ScrollList} />
@@ -384,7 +548,7 @@ function SearchStackScreen() {
   return (
     <SearchStack.Navigator
       screenListeners={navigationWorkListeners}
-      screenOptions={stackScreenOptions}>
+      screenOptions={menuStackScreenOptions}>
       <SearchStack.Screen name="Search" component={Search} />
       <SearchStack.Screen name="ScrollList" component={ScrollList} />
       <SearchStack.Screen name="Info" component={Info} />
@@ -398,7 +562,7 @@ function WatchListStackScreen() {
   return (
     <WatchListStack.Navigator
       screenListeners={navigationWorkListeners}
-      screenOptions={stackScreenOptions}>
+      screenOptions={menuStackScreenOptions}>
       <WatchListStack.Screen name="WatchList" component={Library} />
       <WatchListStack.Screen name="LocalContent" component={LocalContent} />
       <WatchListStack.Screen name="Info" component={Info} />
@@ -410,7 +574,7 @@ function DownloadsStackScreen() {
   return (
     <DownloadsStack.Navigator
       screenListeners={navigationWorkListeners}
-      screenOptions={stackScreenOptions}>
+      screenOptions={menuStackScreenOptions}>
       <DownloadsStack.Screen name="Downloads" component={Downloads} />
       <DownloadsStack.Screen
         name="DownloadedDetails"
@@ -424,14 +588,18 @@ function DownloadsStackScreen() {
 function SettingsStackScreen() {
   const insets = useSafeAreaInsets();
   const subpageOptions = useMemo(
-    () => ({contentStyle: {flex: 1, paddingTop: isTV ? 0 : insets.top}}),
+    () =>
+      Platform.OS === 'ios' || isTV
+        ? undefined
+        : {contentStyle: {flex: 1, paddingTop: insets.top}},
     [insets.top],
   );
 
   return (
     <SettingsStack.Navigator
+      initialRouteName="Settings"
       screenListeners={navigationWorkListeners}
-      screenOptions={stackScreenOptions}>
+      screenOptions={menuStackScreenOptions}>
       <SettingsStack.Screen name="Settings" component={Settings} />
       <SettingsStack.Screen
         name="Appearance"
@@ -449,6 +617,17 @@ function SettingsStackScreen() {
       />
       <SettingsStack.Screen name="PlayerSettings" component={PlayerSettings} options={subpageOptions} />
       <SettingsStack.Screen name="PlayerControlSettings" component={PlayerControlSettings} options={subpageOptions} />
+      <SettingsStack.Screen name="DataManagement" component={DataManagement} options={subpageOptions} />
+      <SettingsStack.Screen
+        name="FollowedShows"
+        component={FollowedShows}
+        options={subpageOptions}
+      />
+      <SettingsStack.Screen
+        name="Info"
+        component={Info}
+        options={Platform.OS === 'ios' ? undefined : subpageOptions}
+      />
       <SettingsStack.Screen
         name="Preferences"
         component={Preferences}
@@ -472,29 +651,85 @@ function SettingsStackScreen() {
   );
 }
 
+type TabScreenLayoutProps = Parameters<
+  NonNullable<React.ComponentProps<typeof Tab.Navigator>['screenLayout']>
+>[0];
+
 function TabStack() {
   // Native tab retention can leave inactive Screen roots above Home on Android.
-  // Use the navigator's native detach policy until retention is touch-safe.
+  // On iOS, detaching or fading tabs during fast tab switches can blank nested stacks.
+  const insets = useSafeAreaInsets();
   const {width: windowWidth, height: windowHeight} = useWindowDimensions();
   const isLargeScreen = isTV || Math.min(windowWidth, windowHeight) >= 600;
   const hideDownloadsTab = useNavigationPreferencesStore(
     state => state.hideDownloadsTab,
   );
+  const glassTabBar = useNavigationPreferencesStore(state => state.glassTabBar);
+  const hideGlassTabBarInSubpages = useNavigationPreferencesStore(
+    state => state.hideGlassTabBarInSubpages,
+  );
+  const showTabBarLabels = useNavigationPreferencesStore(
+    state => state.showTabBarLabels,
+  );
+  const floatingTabBarInset =
+    !isLargeScreen && glassTabBar
+      ? getGlassTabBarClearance(insets.bottom, showTabBarLabels)
+      : 0;
   const screenOptions = useMemo(
     () => ({
-      animation: isTV ? ('shift' as const) : ('fade' as const),
-      popToTopOnBlur: false,
+      animation: isTV
+        ? ('shift' as const)
+        : Platform.OS === 'ios'
+          ? ('none' as const)
+          : ('fade' as const),
+      popToTopOnBlur: isTV ? true : false,
       tabBarPosition: isLargeScreen ? ('left' as const) : ('bottom' as const),
       headerShown: false,
-      freezeOnBlur: true,
+      freezeOnBlur: Platform.OS !== 'ios',
       tabBarHideOnKeyboard: true,
     }),
     [isLargeScreen],
   );
+  const useAndroidBlurTarget = Platform.OS === 'android' && !isTV;
+  const useGlassOverlay = !isLargeScreen && glassTabBar;
+  const blurTargetRef = React.useRef<View>(null);
+  const [blurTarget, setBlurTarget] = useState<View | undefined>(undefined);
+  const [overlayStore] = useState(createTabBarOverlayStore);
+
+  useEffect(() => {
+    if (useAndroidBlurTarget && blurTargetRef.current) {
+      setBlurTarget(blurTargetRef.current);
+    }
+  }, [useAndroidBlurTarget]);
+
+  const renderScreenLayout = useCallback(
+    ({children, route, navigation}: TabScreenLayoutProps) => (
+      <TabScreenInsetProvider
+        route={route}
+        navigation={navigation}
+        floatingTabBarInset={floatingTabBarInset}
+        hideGlassTabBarInSubpages={hideGlassTabBarInSubpages}>
+        {children}
+      </TabScreenInsetProvider>
+    ),
+    [floatingTabBarInset, hideGlassTabBarInSubpages],
+  );
+
+  const renderTabBar = useCallback(
+    (props: BottomTabBarProps) =>
+      useAndroidBlurTarget && useGlassOverlay ? (
+        <TabBarOverlayPublisher store={overlayStore} tabBarProps={props} />
+      ) : (
+        <StreamingTabBar {...props} />
+      ),
+    [overlayStore, useAndroidBlurTarget, useGlassOverlay],
+  );
+
   const tabs = (
     <Tab.Navigator
       screenListeners={navigationWorkListeners}
-      detachInactiveScreens
+      detachInactiveScreens={Platform.OS === 'android'}
+      screenLayout={renderScreenLayout}
       tabBar={renderTabBar}
       screenOptions={screenOptions}>
       <Tab.Screen
@@ -526,7 +761,90 @@ function TabStack() {
       />
     </Tab.Navigator>
   );
-  return tabs;
+
+  if (!useAndroidBlurTarget) {
+    return tabs;
+  }
+
+  return (
+    <View style={{flex: 1}}>
+      <BlurTargetView ref={blurTargetRef} style={{flex: 1}}>
+        {tabs}
+      </BlurTargetView>
+      {useGlassOverlay ? (
+        <TabBarOverlayOutlet store={overlayStore} blurTarget={blurTarget} />
+      ) : null}
+    </View>
+  );
+}
+
+function ThemedAppShell({
+  onReady,
+  onStateChange,
+}: {
+  onReady: () => void;
+  onStateChange: () => void;
+}) {
+  const colors = useM3Colors();
+  const hostTheme = useM3HostTheme();
+  const isDark = hostTheme.colorScheme === 'dark';
+
+  const navigationTheme = useMemo(
+    () => ({
+      fonts: NAVIGATION_FONTS,
+      dark: isDark,
+      colors: {
+        background: 'transparent',
+        card: colors.background,
+        primary: colors.primary,
+        text: colors.onBackground,
+        border: colors.outlineVariant,
+        notification: colors.primary,
+      },
+    }),
+    [colors.background, colors.onBackground, colors.outlineVariant, colors.primary, isDark],
+  );
+
+  return (
+    <>
+      <SystemBars style={isDark ? 'light' : 'dark'} />
+      <StatusBar style={isDark ? 'light' : 'dark'} />
+      <AppDialogHost />
+      <GlobalErrorBoundary>
+        <QueryClientProvider client={queryClient}>
+          <GestureHandlerRootView
+            style={{flex: 1, backgroundColor: colors.background}}>
+            <NavigationContainer
+              ref={navigationRef}
+              onReady={onReady}
+              onStateChange={onStateChange}
+              theme={navigationTheme}>
+              <Stack.Navigator
+                screenListeners={navigationWorkListeners}
+                screenOptions={rootStackScreenOptions}>
+                <Stack.Screen name="TabStack" component={TabStack} />
+                <Stack.Screen
+                  name="Player"
+                  component={Player}
+                  options={playerScreenOptions}
+                />
+              </Stack.Navigator>
+            </NavigationContainer>
+            {/* Global WAF / captcha solving dialog, triggered by providers via
+              providerContext.openWebView */}
+            <VerificationConsentDialog />
+            <WafWebViewDialog />
+            <RemoteVolumeToast />
+            <TitlePreviewHost />
+            {/* Isolated realm that runs untrusted provider code. Must stay
+              mounted for the app lifetime: every provider call is dispatched
+              into it. */}
+            <ProviderSandboxHost />
+          </GestureHandlerRootView>
+        </QueryClientProvider>
+      </GlobalErrorBoundary>
+    </>
+  );
 }
 
 const App = () => {
@@ -537,7 +855,7 @@ const App = () => {
   },[]);
   const [hasFirebase] = useState(
     () =>
-      Boolean(Constants?.expoConfig?.extra?.hasFirebase) &&
+      Boolean(getEmbeddedAppExtra().hasFirebase) &&
       isFirebaseNativeReady(),
   );
 
@@ -548,9 +866,15 @@ const App = () => {
   // Safety fallback to ensure splash is hidden
   useEffect(() => {
     const timer = setTimeout(() => {
-      BootSplash.hide({fade: true}).catch(() => {});
-    }, 1200);
+      hideBootSplash({fade: true}).catch(() => {});
+    }, SPLASH_FALLBACK_HIDE_MS);
     return () => clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    migrateWatchProgressFromCacheStorage().catch(error =>
+      console.warn('Watch progress migration failed:', error),
+    );
   }, []);
 
   // Reconcile downloads once the store hydrates, then start shared folder sync.
@@ -582,19 +906,23 @@ const App = () => {
         reconcileCompletedDownloadOutputs().catch(error =>
           console.warn('Download foreground reconciliation failed:', error),
         );
-        syncFromSharedFolder().catch(error =>
-          console.warn('[VegaSync] Foreground sync failed:', error),
-        );
+        if (settingsStorage.isSyncEnabled()) {
+          syncFromSharedFolder().catch(error =>
+            console.warn('[VegaSync] Foreground sync failed:', error),
+          );
+        }
       } else {
         beginUIInteraction('app-background');
         flushInteractionCommits();
-        publishSyncManifest().catch(error =>
-          console.warn('[VegaSync] Background publish failed:', error),
-        );
+        if (settingsStorage.isSyncEnabled()) {
+          publishSyncManifest().catch(error =>
+            console.warn('[VegaSync] Background publish failed:', error),
+          );
+        }
       }
     });
     const interval = setInterval(() => {
-      if (AppState.currentState === 'active') {
+      if (AppState.currentState === 'active' && settingsStorage.isSyncEnabled()) {
         scheduleWhenIdle(() => syncFromSharedFolder());
       }
     }, 30000);
@@ -687,10 +1015,21 @@ const App = () => {
     );
     // Start automatic update checking at app startup
     updateProvidersService.startAutomaticUpdateCheck();
+    syncEpisodeCheckSchedule().catch(() => {});
+    const cancelIdleCheck = scheduleWhenIdle(() => {
+      checkFollowedShowsIfDue().catch(() => {});
+    }, 1500);
+    const appStateSub = AppState.addEventListener('change', state => {
+      if (state === 'active') {
+        checkFollowedShowsIfDue().catch(() => {});
+      }
+    });
 
     // Cleanup on unmount
     return () => {
       stopDefaultSetup();
+      cancelIdleCheck();
+      appStateSub.remove();
       updateProvidersService.stopAutomaticUpdateCheck();
     };
   }, []);
@@ -706,13 +1045,78 @@ const App = () => {
     syncByeDpiSettings().catch(e =>
       console.warn('[ByeDPI] Failed to sync settings:', e),
     );
+    return subscribeNetworkBlockHints();
   }, []);
 
   useEffect(() => {
-    const isPlayStore = Constants.expoConfig?.extra?.isPlayStore;
-    if (!isPlayStore && settingsStorage.isAutoCheckUpdateEnabled()) {
-      checkForUpdate(() => {}, settingsStorage.isAutoDownloadEnabled(), false);
+    let cancelled = false;
+    let cancelIdle: (() => void) | undefined;
+    const isPlayStore = isPlayStoreBuild();
+    const runOtaCheck = () => {
+      if (cancelled || !settingsStorage.isOtaUpdatesEnabled()) return;
+      cancelIdle = scheduleWhenIdle(() => {
+        if (!cancelled) {
+          void checkForOtaUpdate({manual: false});
+        }
+      }, 1500);
+    };
+
+    if (
+      Platform.OS === 'android' &&
+      !isPlayStore &&
+      settingsStorage.isAutoCheckUpdateEnabled()
+    ) {
+      void checkForUpdate(() => {}, settingsStorage.isAutoDownloadEnabled(), false).then(
+        apkUpdateShown => {
+          if (!apkUpdateShown) {
+            runOtaCheck();
+          }
+        },
+      );
+    } else {
+      runOtaCheck();
     }
+
+    return () => {
+      cancelled = true;
+      cancelIdle?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    const applyChanges = (changed: string[]) => {
+      if (changed.length > 0) {
+        applyRemoteDefaultChanges(changed);
+      }
+    };
+    const cancelIdle = scheduleWhenIdle(
+      signal => refreshRemoteDefaults(signal).then(applyChanges),
+      1200,
+    );
+    const foregroundController = new AbortController();
+    const appStateSub = AppState.addEventListener('change', state => {
+      if (
+        state === 'active' &&
+        !foregroundController.signal.aborted &&
+        shouldRefreshRemoteDefaults()
+      ) {
+        refreshRemoteDefaults(foregroundController.signal)
+          .then(applyChanges)
+          .catch(() => {});
+      }
+    });
+    return () => {
+      cancelIdle();
+      foregroundController.abort();
+      appStateSub.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    const version = getAppConfigVersion();
+    if (!version) return;
+    const build = getEmbeddedAppExtra().startupNoticeBuild ?? 'standalone';
+    return scheduleWhenIdle(signal => checkStartupNotice(version, build, signal), 1800);
   }, []);
 
   useEffect(() => subscribeSourceIntent(openAddSourceScreen), []);
@@ -724,11 +1128,15 @@ const App = () => {
   }, []);
 
   const handleNavigationReady = useCallback(async () => {
+    syncTabVisibility(navigationRef.getRootState());
     if (pendingDownloadsNavigation) {
       openDownloadsScreen();
     }
+    if (pendingInfoNavigation) {
+      openInfoScreen(pendingInfoNavigation);
+    }
     // Hide bootsplash
-    await BootSplash.hide({fade: true});
+    await hideBootSplash({fade: true});
     const initialSource = pendingAddSource ?? (await getInitialSourceIntent());
     if (initialSource) {
       openAddSourceScreen(initialSource);
@@ -746,6 +1154,8 @@ const App = () => {
   }, [hasFirebase]);
 
   const handleNavigationStateChange = useCallback(async () => {
+    syncTabVisibility(navigationRef.getRootState());
+    useTitlePreviewStore.getState().dismissPreview();
     if (hasFirebase) {
       await logScreenView();
     }
@@ -753,43 +1163,20 @@ const App = () => {
 
   return (
     <SafeAreaProvider>
-      <SystemBars style="light" />
       <M3ThemeProvider>
-        <AppDialogHost />
-        <GlobalErrorBoundary>
-          <QueryClientProvider client={queryClient}>
-            <GestureHandlerRootView style={{flex: 1, backgroundColor: 'black'}}>
-              <NavigationContainer
-                ref={navigationRef}
-                onReady={handleNavigationReady}
-                onStateChange={handleNavigationStateChange}
-                theme={navigationTheme}>
-                <Stack.Navigator
-                  screenListeners={navigationWorkListeners}
-                  screenOptions={rootStackScreenOptions}>
-                  <Stack.Screen name="TabStack" component={TabStack} />
-                  <Stack.Screen
-                    name="Player"
-                    component={Player}
-                    options={playerScreenOptions}
-                  />
-                </Stack.Navigator>
-              </NavigationContainer>
-              {/* Global WAF / captcha solving dialog, triggered by providers via
-                providerContext.openWebView */}
-              <VerificationConsentDialog />
-              <WafWebViewDialog />
-              <RemoteVolumeToast />
-              {/* Isolated realm that runs untrusted provider code. Must stay
-                mounted for the app lifetime: every provider call is dispatched
-                into it. */}
-              <ProviderSandboxHost />
-            </GestureHandlerRootView>
-          </QueryClientProvider>
-        </GlobalErrorBoundary>
+        <ThemedAppShell
+          onReady={handleNavigationReady}
+          onStateChange={handleNavigationStateChange}
+        />
       </M3ThemeProvider>
     </SafeAreaProvider>
   );
 };
 
-export default App;
+export default function VegaApp() {
+  return (
+    <GlobalErrorBoundary startup>
+      <App />
+    </GlobalErrorBoundary>
+  );
+}

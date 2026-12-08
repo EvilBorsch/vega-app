@@ -4,7 +4,7 @@ import {
 } from '../components/metadata/MetadataPicker';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import LibraryIcon from '../components/library/LibraryIcon';
-import {Host, Switch} from '@expo/ui/jetpack-compose';
+import {Host, Switch} from '../platform/controls';
 import React, {useEffect, useRef, useState} from 'react';
 import {
   ActivityIndicator,
@@ -410,7 +410,7 @@ export default function LocalContent({
     setReview([]);
     releaseUnusedRoot(root.current);
     root.current = undefined;
-    if (route.params?.editId) navigation.goBack();
+    if (route.params?.editId || navigation.canGoBack?.()) navigation.goBack();
     else navigation.navigate('WatchList');
   };
   return (

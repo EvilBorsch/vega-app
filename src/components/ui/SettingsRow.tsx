@@ -1,3 +1,4 @@
+import {SettingsSearchAnchor} from './SettingsSearchTarget';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import React, {ReactNode} from 'react';
 import {findNodeHandle, Platform, Pressable, View} from 'react-native';
@@ -21,43 +22,28 @@ interface SettingsRowProps {
   hasTVPreferredFocus?: boolean;
 }
 
-const SettingsRow = React.forwardRef<View, SettingsRowProps>(({
+interface SettingsRowContentProps {
+  title: string;
+  description?: string;
+  icon?: React.ComponentProps<typeof MaterialCommunityIcons>['name'];
+  trailing?: ReactNode;
+  divider: boolean;
+  isFocused: boolean;
+  showChevron: boolean;
+  colors: ReturnType<typeof useM3Colors>;
+}
+
+const SettingsRowContent = ({
   title,
   description,
   icon,
-  onPress,
-  onFocus,
   trailing,
-  divider = true,
-  hasTVPreferredFocus,
-}: SettingsRowProps, ref) => {
-  const colors = useM3Colors();
-  const internalRowRef = React.useRef<View>(null);
-  const rowRef = (ref as React.RefObject<View>) || internalRowRef;
-  const [rowHandle, setRowHandle] = React.useState<number | null>(null);
-  const isNavFocused = useSafeIsNavFocused();
-
-  const onLayout = React.useCallback(() => {
-    if (rowRef.current) {
-      const handle = findNodeHandle(rowRef.current);
-      setRowHandle(handle);
-      if (hasTVPreferredFocus && handle && isNavFocused) {
-        useTVNavigationStore.getState().setActiveScreenFocusHandle(handle);
-      }
-    }
-  }, [rowRef, hasTVPreferredFocus, isNavFocused]);
-
-  const handleFocus = React.useCallback(() => {
-    if (rowRef.current) {
-      const handle = findNodeHandle(rowRef.current);
-      if (handle) {
-        useTVNavigationStore.getState().setActiveScreenFocusHandle(handle);
-      }
-    }
-    onFocus?.();
-  }, [onFocus, rowRef]);
-
-  const renderContent = (isFocused: boolean) => (
+  divider,
+  isFocused,
+  showChevron,
+  colors,
+}: SettingsRowContentProps) => (
+  <SettingsSearchAnchor label={title}>
     <View
       className="min-h-16 flex-row items-center px-4 py-3"
       style={{
@@ -93,7 +79,7 @@ const SettingsRow = React.forwardRef<View, SettingsRowProps>(({
         ) : null}
       </View>
       {trailing ??
-        (onPress ? (
+        (showChevron ? (
           <MaterialCommunityIcons
             name="chevron-right"
             size={22}
@@ -102,33 +88,117 @@ const SettingsRow = React.forwardRef<View, SettingsRowProps>(({
           />
         ) : null)}
     </View>
-  );
+  </SettingsSearchAnchor>
+);
 
-  if (isTV && onPress) {
+const TVSettingsRow = React.forwardRef<View, SettingsRowProps>(({
+  title,
+  description,
+  icon,
+  onPress,
+  onFocus,
+  trailing,
+  divider = true,
+  hasTVPreferredFocus,
+}: SettingsRowProps, ref) => {
+  const colors = useM3Colors();
+  const internalRowRef = React.useRef<View>(null);
+  const rowRef = (ref as React.RefObject<View>) || internalRowRef;
+  const [rowHandle, setRowHandle] = React.useState<number | null>(null);
+  const isNavFocused = useSafeIsNavFocused();
+
+  const onLayout = React.useCallback(() => {
+    if (rowRef.current) {
+      const handle = findNodeHandle(rowRef.current);
+      setRowHandle(handle);
+      if (hasTVPreferredFocus && handle && isNavFocused) {
+        useTVNavigationStore.getState().setActiveScreenFocusHandle(handle);
+      }
+    }
+  }, [rowRef, hasTVPreferredFocus, isNavFocused]);
+
+  const handleFocus = React.useCallback(() => {
+    if (rowRef.current) {
+      const handle = findNodeHandle(rowRef.current);
+      if (handle) {
+        useTVNavigationStore.getState().setActiveScreenFocusHandle(handle);
+      }
+    }
+    onFocus?.();
+  }, [onFocus, rowRef]);
+
+  if (!onPress) {
     return (
-      <TVFocusable
-        ref={rowRef}
-        onLayout={onLayout}
-        onPress={onPress}
-        onFocus={handleFocus}
-        hasTVPreferredFocus={hasTVPreferredFocus}
-        nextFocusRight={rowHandle}
-        focusScale={1.02}
-        borderRadius={12}
-        accessibilityRole="button"
-        accessibilityLabel={title}
-        style={{width: '100%'}}>
-        {({focused}) => renderContent(focused)}
-      </TVFocusable>
+      <SettingsRowContent
+        title={title}
+        description={description}
+        icon={icon}
+        trailing={trailing}
+        divider={divider}
+        isFocused={false}
+        showChevron={false}
+        colors={colors}
+      />
     );
   }
 
+  return (
+    <TVFocusable
+      ref={rowRef}
+      onLayout={onLayout}
+      onPress={onPress}
+      onFocus={handleFocus}
+      hasTVPreferredFocus={hasTVPreferredFocus}
+      nextFocusRight={rowHandle}
+      focusScale={1.02}
+      borderRadius={12}
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      style={{width: '100%'}}>
+      {({focused}) => (
+        <SettingsRowContent
+          title={title}
+          description={description}
+          icon={icon}
+          trailing={trailing}
+          divider={divider}
+          isFocused={focused}
+          showChevron={true}
+          colors={colors}
+        />
+      )}
+    </TVFocusable>
+  );
+});
+
+const MobileSettingsRow = React.forwardRef<View, SettingsRowProps>(({
+  title,
+  description,
+  icon,
+  onPress,
+  trailing,
+  divider = true,
+}: SettingsRowProps, ref) => {
+  const colors = useM3Colors();
+
   if (!onPress) {
-    return renderContent(false);
+    return (
+      <SettingsRowContent
+        title={title}
+        description={description}
+        icon={icon}
+        trailing={trailing}
+        divider={divider}
+        isFocused={false}
+        showChevron={false}
+        colors={colors}
+      />
+    );
   }
 
   return (
     <Pressable
+      ref={ref as any}
       accessibilityRole="button"
       onPress={onPress}
       // Ripple keeps playing after a quick tap, unlike a pressed-state
@@ -140,9 +210,20 @@ const SettingsRow = React.forwardRef<View, SettingsRowProps>(({
             ? colors.surfaceContainerHighest
             : 'transparent',
       })}>
-      {renderContent(false)}
+      <SettingsRowContent
+        title={title}
+        description={description}
+        icon={icon}
+        trailing={trailing}
+        divider={divider}
+        isFocused={false}
+        showChevron={true}
+        colors={colors}
+      />
     </Pressable>
   );
 });
 
-export default React.memo(SettingsRow);
+const SettingsRow = React.memo(isTV ? TVSettingsRow : MobileSettingsRow);
+
+export default SettingsRow;

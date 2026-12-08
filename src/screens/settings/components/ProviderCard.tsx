@@ -7,11 +7,13 @@ import {
   View,
 } from 'react-native';
 import {TVFocusable} from '../../../components/tv';
+import ProviderAdultBadge from '../../../components/ProviderAdultBadge';
 import type {ProviderExtension} from '../../../lib/storage/extensionStorage';
 import {useM3Colors} from '../../../theme/M3PaletteContext';
 import {useTVFocusBorderColor} from '../../../lib/tv/useTVFocusBorderColor';
 import {isTV} from '../../../lib/tv/constants';
 import {
+  DeprecatedProviderChip,
   MetadataChip,
   ProviderStatusBadge,
   ProviderTestStatus,
@@ -30,6 +32,8 @@ interface ProviderCardProps {
   testStatus: ProviderTestStatus;
   hasUpdate: boolean;
   hasSettings?: boolean;
+  deprecated?: boolean;
+  onDeprecatedPress?: () => void;
   primary: string;
   onActivate: () => void;
   onInstall: () => void;
@@ -49,6 +53,8 @@ const ProviderCard = ({
   testStatus,
   hasUpdate,
   hasSettings,
+  deprecated,
+  onDeprecatedPress,
   primary,
   onActivate,
   onInstall,
@@ -122,37 +128,36 @@ const ProviderCard = ({
 
         <View style={{marginLeft: 12, flex: 1, minWidth: 0}}>
           <View style={{flexDirection: 'row', alignItems: 'center'}}>
-            <Text
+            <View
               style={{
-                fontSize: 18,
-                fontWeight: 'bold',
-                color: colors.onSurface,
-                flexShrink: 1,
-              }}
-              numberOfLines={1}>
-              {provider.display_name || 'Unknown Provider'}
-            </Text>
-            <Text
-              style={{
-                marginLeft: 8,
-                fontSize: 12,
-                fontWeight: '600',
-                color: colors.onSurfaceVariant,
+                flex: 1,
+                minWidth: 0,
+                flexDirection: 'row',
+                alignItems: 'center',
               }}>
-              v{provider.version || 'Unknown'}
-            </Text>
-          </View>
-          <View style={{flexDirection: 'row', flexWrap: 'wrap', marginTop: 4}}>
-            <MetadataChip icon="web" label={provider.type || 'Unknown'} />
-            {provider.source?.author && (
-              <MetadataChip icon="account" label={provider.source.author} />
-            )}
-          </View>
-        </View>
-
-        {installed && (
-          <View style={{marginLeft: 8, alignItems: 'flex-end', gap: 8}}>
-            {hasUpdate && (
+              <Text
+                style={{
+                  fontSize: 18,
+                  fontWeight: 'bold',
+                  color: colors.onSurface,
+                  flexShrink: 1,
+                }}
+                numberOfLines={1}>
+                {provider.display_name || 'Unknown Provider'}
+              </Text>
+              <Text
+                style={{
+                  marginLeft: 8,
+                  fontSize: 12,
+                  fontWeight: '600',
+                  color: colors.onSurfaceVariant,
+                  flexShrink: 0,
+                }}>
+                v{provider.version || 'Unknown'}
+              </Text>
+              {provider.adult === true && <ProviderAdultBadge />}
+            </View>
+            {installed && hasUpdate && (
               <TVFocusable
                 testID={`update-provider-${itemKey}`}
                 accessibilityLabel={`Update ${provider.display_name}`}
@@ -161,6 +166,7 @@ const ProviderCard = ({
                 borderRadius={14}
                 focusScale={1.15}
                 style={{
+                  marginLeft: 8,
                   height: 36,
                   width: 36,
                   alignItems: 'center',
@@ -179,10 +185,37 @@ const ProviderCard = ({
                 )}
               </TVFocusable>
             )}
-            <ProviderStatusBadge status={testStatus} itemKey={itemKey} />
           </View>
-        )}
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'flex-start',
+              marginTop: 4,
+            }}>
+            <View
+              style={{
+                flex: 1,
+                minWidth: 0,
+                flexDirection: 'row',
+                flexWrap: 'wrap',
+              }}>
+              <MetadataChip icon="web" label={provider.type || 'Unknown'} />
+              {provider.source?.author && (
+                <MetadataChip icon="account" label={provider.source.author} />
+              )}
+            </View>
+            {installed && (
+              <View style={{marginLeft: 8, marginTop: 8, flexShrink: 0}}>
+                <ProviderStatusBadge status={testStatus} itemKey={itemKey} />
+              </View>
+            )}
+          </View>
+        </View>
       </TVFocusable>
+
+      {installed && deprecated && onDeprecatedPress && (
+        <DeprecatedProviderChip itemKey={itemKey} onPress={onDeprecatedPress} />
+      )}
 
       <View
         style={{

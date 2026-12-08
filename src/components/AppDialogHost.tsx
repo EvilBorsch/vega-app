@@ -21,7 +21,12 @@ const AppDialogHost = () => {
       primary={colors.primary}
       variant={dialog.variant}
       actions={dialog.actions}
-      onDismiss={dismissDialog}
+      dismissOption={dialog.dismissOption}
+      progress={dialog.progress}
+      onDismiss={() => {
+        dismissDialog();
+        dialog.onDismiss?.();
+      }}
     />
   );
 };

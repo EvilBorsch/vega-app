@@ -1,23 +1,24 @@
 package com.vega
 
 import android.content.Context
-import android.util.Log
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
+import android.util.Log
 import com.arthenica.ffmpegkit.FFmpegKitConfig
 import com.arthenica.ffmpegkit.FFmpegSession
 import com.arthenica.ffmpegkit.ReturnCode
 import java.io.ByteArrayOutputStream
 import java.io.File
-import android.system.ErrnoException
-import android.system.Os
-import android.system.OsConstants
 import java.io.InputStream
 import java.util.Locale
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -48,7 +49,8 @@ class FFmpegMp4Packager(
     // Shifts the sound against the picture; positive plays it later.
     private val audioDelayMs: Int = 0,
     private val onError: (String) -> Unit = {},
-    private val onMediaReady: () -> Unit = {}
+    private val onMediaReady: () -> Unit = {},
+    private val diagnosticId: String = java.util.UUID.randomUUID().toString().take(8)
 ) {
     companion object {
         private const val TAG = "FFmpegMp4Packager"
@@ -96,6 +98,7 @@ class FFmpegMp4Packager(
      */
     @Synchronized
     fun openReader(startSeconds: Double, offset: Long): InputStream? {
+        if (offset < 0L) return null
         if (closed.get()) throw IllegalStateException("FFmpegMp4Packager is closed")
         outputs.filter { it.isClosed() }.forEach { outputs.remove(it) }
         val existing = outputs.firstOrNull { Math.abs(it.startSeconds - startSeconds) < 0.01 }
@@ -234,7 +237,7 @@ class FFmpegMp4Packager(
         }
 
         fun reader(offset: Long): InputStream? = synchronized(lock) {
-            if (closed || offset < written - RING_BYTES || offset > written + MAX_FORWARD_BYTES) return null
+            if (closed || offset < 0L || offset < written - RING_BYTES || offset > written + MAX_FORWARD_BYTES) return null
             val id = nextReaderId++
             readerPositions[id] = offset
             updateFloorLocked()
@@ -277,6 +280,7 @@ class FFmpegMp4Packager(
                 override fun close() {
                     synchronized(lock) {
                         if (done) return
+                        VegaLog.i(TAG, "Remux reader closed id=$diagnosticId reader=$id startSeconds=$startSeconds rangeStart=$offset bytesServed=${position - offset} bytesProduced=$written appClosed=$closed retired=$retiredOutput finished=$finished")
                         done = true
                         readerPositions.remove(id)
                         updateFloorLocked()
@@ -311,7 +315,8 @@ class FFmpegMp4Packager(
     private val closed = AtomicBoolean(false)
     // A cold torrent may need to fetch a distant resume piece and the MKV index.
     // Preparation stays on the phone until media exists; the TV need not wait.
-    private val startupTimeoutMs = if (Uri.parse(sourceUrl).host in listOf("127.0.0.1", "localhost", "::1")) 120_000L else 25_000L
+    private val startupTimeoutMs =
+        if (Uri.parse(sourceUrl).host in listOf("127.0.0.1", "localhost", "::1")) 120_000L else 25_000L
 
     /**
      * Starts an FFmpeg remuxing process producing fragmented MP4 to an anonymous pipe,
@@ -469,24 +474,36 @@ class FFmpegMp4Packager(
         args.add("-y")
         args.add("pipe:${writePipe.fd}")
 
-        VegaLog.i(TAG, "Starting FFmpeg remux at ${startSeconds}s [audio: transcode aac 192k]")
+        VegaLog.i(TAG, "Remux start id=$diagnosticId startSeconds=$startSeconds audioTrack=$audioTrackIndex sourceDuration=$durationSeconds audio=transcode-aac")
 
         val prematureEndWarning = AtomicBoolean(false)
         val failure = AtomicReference<String?>(null)
         val completion = CompletableFuture<Unit>()
         val descriptor = readPipe.fileDescriptor
-        try {
-            Os.fcntlInt(descriptor, OsConstants.F_SETFL,
-                Os.fcntlInt(descriptor, OsConstants.F_GETFL, 0) or OsConstants.O_NONBLOCK)
-        } catch (e: Exception) {
-            readPipe.close()
-            writePipe.close()
-            throw java.io.IOException("Cannot open FFmpeg output pipe", e)
-        }
+        val pollFds = arrayOf(
+            StructPollfd().apply {
+                fd = descriptor
+                events = OsConstants.POLLIN.toShort()
+            }
+        )
         val fileStream = RemuxPipeInputStream(
             readAvailable = { bytes, offset, length ->
-                try { Os.read(descriptor, bytes, offset, length) }
-                catch (e: ErrnoException) {
+                try {
+                    pollFds[0].revents = 0
+                    val ready = Os.poll(pollFds, 0)
+                    if (ready <= 0) {
+                        0
+                    } else {
+                        val revents = pollFds[0].revents.toInt()
+                        when {
+                            (revents and OsConstants.POLLIN) != 0 ->
+                                Os.read(descriptor, bytes, offset, length)
+                            (revents and (OsConstants.POLLERR or OsConstants.POLLNVAL)) != 0 ->
+                                throw java.io.IOException("FFmpeg output pipe error")
+                            else -> 0
+                        }
+                    }
+                } catch (e: ErrnoException) {
                     if (e.errno == OsConstants.EAGAIN || e.errno == OsConstants.EINTR) 0
                     else throw java.io.IOException("Cannot read FFmpeg output pipe", e)
                 }
@@ -505,6 +522,7 @@ class FFmpegMp4Packager(
                 try { writePipe.close() } catch (_: Exception) {}
                 try {
                     val returnCode = completedSession.returnCode
+                    VegaLog.i(TAG, "Remux result id=$diagnosticId startSeconds=$startSeconds code=$returnCode appClosed=${closed.get()} retired=$retired mediaReady=$hasMedia outputTimeMs=${completedSession.lastReceivedStatistics?.time}")
                     // FFmpeg can recover from an EOF warning while probing the MKV tail.
                     // Judge truncation after processing ends, never while bytes still flow.
                     if (ReturnCode.isSuccess(returnCode) && RemuxCompletionPolicy.endedEarly(
@@ -517,13 +535,15 @@ class FFmpegMp4Packager(
                     } else if (ReturnCode.isSuccess(returnCode)) {
                         VegaLog.w(TAG, "FFmpeg ended with a delivery failure: ${failure.get()}")
                     } else if (ReturnCode.isCancel(returnCode)) {
-                        VegaLog.i(TAG, "FFmpeg remux session cancelled")
+                        VegaLog.i(TAG, "FFmpeg remux cancelled id=$diagnosticId appClosed=${closed.get()} retired=$retired")
                     } else {
                         failure.compareAndSet(null, "Video processing failed. Refresh the link or try another server.")
                         VegaLog.w(TAG, "FFmpeg remux session failed with code $returnCode: ${completedSession.failStackTrace}")
-                        VegaLog.w(TAG, "FFmpeg session output: ${completedSession.allLogsAsString}")
+                        VegaLog.w(TAG, "FFmpeg session output id=$diagnosticId: ${completedSession.allLogsAsString?.replace(Regex("https?://[^\\s]+"), "[media URL]")?.takeLast(4000)}")
                     }
-                } finally { completion.complete(Unit) }
+                } finally {
+                    completion.complete(Unit)
+                }
             },
             { log ->
                 val status = Regex("HTTP error (403|429)").find(log.message)?.groupValues?.get(1)?.toIntOrNull()
@@ -535,7 +555,7 @@ class FFmpegMp4Packager(
                 } else if (log.message.contains("File ended prematurely", ignoreCase = true)) {
                     prematureEndWarning.set(true)
                 }
-                VegaLog.w(TAG, "[FFmpeg] ${log.message}")
+                VegaLog.w(TAG, "[FFmpeg id=$diagnosticId] ${log.message.replace(Regex("https?://[^\\s]+"), "[media URL]").take(1200)}")
             },
             null
         )
@@ -546,14 +566,15 @@ class FFmpegMp4Packager(
         synchronized(this) {
             activeStreams.add(activeStream)
             if (closed.get() || retired) {
-                writePipe.close()
+                try { writePipe.close() } catch (_: Exception) {}
                 completion.complete(Unit)
                 cleanupStream(activeStream)
                 throw java.io.IOException("Stream Closed")
             }
-            try { FFmpegKitConfig.asyncFFmpegExecute(session) }
-            catch (e: Exception) {
-                writePipe.close()
+            try {
+                FFmpegKitConfig.asyncFFmpegExecute(session)
+            } catch (e: Exception) {
+                try { writePipe.close() } catch (_: Exception) {}
                 completion.complete(Unit)
                 cleanupStream(activeStream)
                 throw e
@@ -812,6 +833,7 @@ class FFmpegMp4Packager(
     @Synchronized
     fun close() {
         if (closed.compareAndSet(false, true)) {
+            VegaLog.i(TAG, "Remux close requested id=$diagnosticId outputs=${outputs.size} activeStreams=${activeStreams.size}")
             outputs.forEach { it.close() }
             outputs.clear()
             cancelAllActiveStreams()

@@ -2,11 +2,11 @@ import React, {createContext, useContext} from 'react';
 import type {MaterialColors} from './colors';
 
 export type M3HostTheme = {
-  colorScheme: 'dark';
+  colorScheme: 'dark' | 'light';
   seedColor?: string;
 };
 
-const fallbackPalette: MaterialColors = {
+export const fallbackPalette: MaterialColors = {
   primary: '#FFB4A8',
   onPrimary: '#561F17',
   primaryContainer: '#73342A',

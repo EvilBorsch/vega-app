@@ -1,3 +1,4 @@
+import {Platform} from 'react-native';
 import * as RNFS from '@dr.pogodin/react-native-fs';
 import {
   downloadOutputExists,
@@ -12,6 +13,7 @@ import {
 } from './downloadId';
 import {isSafDownloadLocation} from './downloadLocation';
 import {notificationService} from './services/Notification';
+import {torrentManager} from './torrentManager';
 import useDownloadsStore, {
   type DownloadItem,
   type DownloadStatus,
@@ -49,7 +51,7 @@ const reconcileFinalizing = async (record: DownloadItem): Promise<void> => {
   const store = useDownloadsStore.getState();
   if (
     !record.downloadLocation ||
-    !isSafDownloadLocation(record.downloadLocation)
+    (Platform?.OS !== 'ios' && !isSafDownloadLocation(record.downloadLocation))
   ) {
     store.markInterrupted(
       record.id,
@@ -148,6 +150,10 @@ const reconcileRecord = async (record: DownloadItem): Promise<void> => {
     return;
   }
 
+  if (Platform?.OS === 'ios' && record.sourceType === 'hls' && ['starting', 'downloading'].includes(record.status)) {
+    store.updateDownload(record.id, {status: 'queued', canPause: false, canResume: false, speed: 0});
+    return;
+  }
   if (STALE_RUNTIME_STATUSES.has(record.status)) {
     const stagingPath = getStagingPath(record);
     const stagingExists = await RNFS.exists(stagingPath);
@@ -220,6 +226,23 @@ const cleanupOrphanStaging = async (records: DownloadItem[]): Promise<void> => {
   );
 };
 
+const cleanupOrphanTorrentStreams = async (): Promise<void> => {
+  if (await torrentManager.clearStreamCache()) {
+    return;
+  }
+  const dirs = [
+    RNFS.DocumentDirectoryPath ? `${RNFS.DocumentDirectoryPath}/torrents` : '',
+    RNFS.CachesDirectoryPath ? `${RNFS.CachesDirectoryPath}/torrents` : '',
+  ].filter(Boolean);
+  await Promise.all(
+    dirs.map(async dir => {
+      if (await RNFS.exists(dir).catch(() => false)) {
+        await RNFS.unlink(dir).catch(() => undefined);
+      }
+    }),
+  );
+};
+
 export const reconcileDownloadState = async (): Promise<void> => {
   const records = Object.values(useDownloadsStore.getState().downloads);
   await notificationService
@@ -227,6 +250,7 @@ export const reconcileDownloadState = async (): Promise<void> => {
     .catch(() => undefined);
   await Promise.all(records.map(reconcileRecord));
   await cleanupOrphanStaging(records);
+  await cleanupOrphanTorrentStreams();
   const {scheduleQueuedDownloads} =
     require('./downloadManager') as typeof import('./downloadManager');
   await scheduleQueuedDownloads();

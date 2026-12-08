@@ -41,9 +41,10 @@ jest.mock('@expo/vector-icons/MaterialCommunityIcons', () => 'Icon');
 jest.mock('react-native-haptic-feedback', () => ({trigger: jest.fn()}));
 jest.mock('react-native-video', () => ({TextTrackType: {VTT: 'text/vtt'}}));
 jest.mock('react-native-gesture-handler', () => ({GestureHandlerRootView: require('react-native').View}));
+jest.mock('../src/components/SearchSubtitles', () => ({__esModule: true, default: () => null}));
 jest.mock('@gorhom/bottom-sheet', () => {
-  const {View, ScrollView} = require('react-native');
-  return {__esModule: true, default: View, BottomSheetBackdrop: View, BottomSheetScrollView: ScrollView};
+  const {View, ScrollView, SectionList} = require('react-native');
+  return {__esModule: true, default: View, BottomSheetBackdrop: View, BottomSheetScrollView: ScrollView, BottomSheetSectionList: SectionList};
 });
 
 import DownloadBottomSheet from '../src/components/DownloadBottomSheet';

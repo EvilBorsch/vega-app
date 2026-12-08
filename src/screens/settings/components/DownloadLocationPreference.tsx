@@ -1,12 +1,17 @@
+import {Platform} from 'react-native';
+import {iosDownloadFolder} from '../../../platform/iosFiles';
 import React, {useState} from 'react';
-import {ToastAndroid, View} from 'react-native';
+import {View} from 'react-native';
+import {Toast} from '../../../platform/feedback';
 import {
   getDownloadLocationDisplayValue,
+  RESTRICTED_DOWNLOAD_LOCATION_MESSAGE,
   selectDownloadLocation,
+  UNREADABLE_DOWNLOAD_LOCATION_MESSAGE,
+  validateDownloadLocationAccess,
 } from '../../../lib/downloadLocation';
 import {settingsStorage} from '../../../lib/storage';
 import {syncFromSharedFolder} from '../../../lib/sync/syncService';
-import IconButton from '../../../components/ui/IconButton';
 import SettingsRow from '../../../components/ui/SettingsRow';
 import SettingsSection from '../../../components/ui/SettingsSection';
 import {isTV} from '../../../lib/tv';
@@ -34,7 +39,7 @@ const DownloadLocationPreference = ({
     syncFromSharedFolder().catch(e =>
       console.warn('[VegaSync] Folder change sync failed:', e),
     );
-    ToastAndroid.show('Download location updated', ToastAndroid.SHORT);
+    Toast.show('Download location updated', Toast.SHORT);
   };
 
   const pickDownloadLocation = async () => {
@@ -44,25 +49,39 @@ const DownloadLocationPreference = ({
 
     setIsPickingFolder(true);
     try {
-      const pickedLocation = await selectDownloadLocation();
-      if (pickedLocation) {
-        saveDownloadLocation(pickedLocation);
+      const picked = await selectDownloadLocation();
+      if (picked.status === 'selected') {
+        if (!(await validateDownloadLocationAccess(picked.location))) {
+          Toast.show(
+            UNREADABLE_DOWNLOAD_LOCATION_MESSAGE,
+            Toast.LONG,
+          );
+          return;
+        }
+        saveDownloadLocation(picked.location);
+        return;
+      }
+      if (picked.status === 'restricted') {
+        Toast.show(
+          RESTRICTED_DOWNLOAD_LOCATION_MESSAGE,
+          Toast.LONG,
+        );
         return;
       }
 
-      ToastAndroid.show(
+      Toast.show(
         isTV
           ? 'Install a TV file manager with a folder picker to change the location'
           : 'No folder selected',
-        ToastAndroid.LONG,
+        Toast.LONG,
       );
     } catch (error) {
       console.log('Error picking download folder:', error);
-      ToastAndroid.show(
+      Toast.show(
         isTV
           ? 'Install a TV file manager with a folder picker to change the location'
           : 'Unable to open folder picker',
-        ToastAndroid.LONG,
+        Toast.LONG,
       );
     } finally {
       setIsPickingFolder(false);
@@ -81,17 +100,17 @@ const DownloadLocationPreference = ({
         />
         <SettingsRow
           title="Reset download location"
-          description={isTV ? 'Use Vega app storage' : 'Choose a folder again on the next download'}
+          description={Platform.OS === 'ios' ? 'Use On My iPhone / Vega / Downloads' : isTV ? 'Use Vega app storage' : 'Choose a folder again on the next download'}
           divider={false}
           icon="restore"
           onPress={() => {
             settingsStorage.resetDownloadLocation();
             setDownloadLocation(
-              isTV ? getTVDefaultDownloadLocation().label! : 'Select a download folder',
+              Platform.OS === 'ios' ? iosDownloadFolder().label : isTV ? getTVDefaultDownloadLocation().label! : 'Select a download folder',
             );
-            ToastAndroid.show(
+            Toast.show(
               'Download location cleared',
-              ToastAndroid.SHORT,
+              Toast.SHORT,
             );
           }}
         />

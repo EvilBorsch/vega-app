@@ -1,9 +1,11 @@
+import ExternalAppPreference from './components/ExternalAppPreference';
 import DropdownField from '../../components/ui/DropdownField';
 import {getPlayerControlStyleRows} from '../../components/PlayerControlStyleEditor';
 import {useFocusEffect} from '@react-navigation/native';
 import type {NativeStackScreenProps} from '@react-navigation/native-stack';
 import React, {useState, useCallback} from 'react';
-import {View, ToastAndroid, BackHandler, Platform} from 'react-native';
+import {View, BackHandler, Platform} from 'react-native';
+import {Toast} from '../../platform/feedback';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import type {SettingsStackParamList} from '../../App';
 import {settingsStorage, PLAYER_RESIZE_MODES, SEEK_INTERVAL_OPTIONS, PLAYBACK_SPEED_MIN, PLAYBACK_SPEED_MAX, PLAYBACK_SPEED_STEP} from '../../lib/storage';
@@ -33,7 +35,9 @@ export default function PlayerSettings({navigation}: Props) {
   const [defaultResizeMode, setDefaultResizeMode] = useState(() =>
     settingsStorage.getDefaultResizeMode(),
   );
+  const [autoRotate, setAutoRotate] = useState(() => settingsStorage.isPlayerAutoRotateEnabled());
   const [playbackSpeed, setPlaybackSpeed] = useState(() => settingsStorage.getPlaybackSpeed());
+  const [watchedPercent, setWatchedPercent] = useState(() => settingsStorage.getWatchedPercent());
   const [showMediaControls, setShowMediaControls] = useState<boolean>(() =>
     settingsStorage.showMediaControls(),
   );
@@ -62,6 +66,10 @@ export default function PlayerSettings({navigation}: Props) {
     settingsStorage.isAutoPlayNextEpisodeEnabled(),
   );
 
+  const [showTimeRemaining, setShowTimeRemaining] = useState<boolean>(() =>
+    settingsStorage.isShowTimeRemaining(),
+  );
+
   const [enableSwipeGesture, setEnableSwipeGesture] = useState<boolean>(() =>
     settingsStorage.isSwipeGestureEnabled(),
   );
@@ -76,6 +84,9 @@ export default function PlayerSettings({navigation}: Props) {
 
   const [OpenExternalPlayer, setOpenExternalPlayer] = useState(() =>
     settingsStorage.getBool('useExternalPlayer', false),
+  );
+  const [externalPlayerFallback, setExternalPlayerFallback] = useState(() =>
+    settingsStorage.isExternalPlayerFallbackEnabled(),
   );
 
   const [torrentFullDownload, setTorrentFullDownload] = useState<boolean>(() =>
@@ -94,7 +105,11 @@ export default function PlayerSettings({navigation}: Props) {
       trapFocusRight={true}
       trapFocusDown={true}
       style={{flex: 1}}>
-      <SettingsPage>
+      <SettingsPage searchFallback={ambientVideo ? undefined : {
+        'Ambient intensity': 'Ambient lighting',
+        'Ambient spread': 'Ambient lighting',
+        'Ambient responsiveness': 'Ambient lighting',
+      }}>
           <View
             style={{
               flexDirection: 'row',
@@ -134,9 +149,11 @@ export default function PlayerSettings({navigation}: Props) {
 
           <SettingsSection title="Customize player">
             <SettingsRow title="Control layout" description="Arrange, move, and hide controls"
-              icon="view-dashboard-outline" onPress={() => navigation.navigate('PlayerControlSettings')} />
-            <SettingsRow title="Subtitle style" description="Font, colors, background, placement, and more"
-              icon="subtitles-outline" divider={false} onPress={() => navigation.navigate('SubTitlesPreferences')} />
+              icon="view-dashboard-outline" divider={Platform.OS === 'android'} onPress={() => navigation.navigate('PlayerControlSettings')} />
+            {Platform.OS === 'android' && (
+              <SettingsRow title="Subtitle style" description="Font, colors, background, placement, and more"
+                icon="subtitles-outline" divider={false} onPress={() => navigation.navigate('SubTitlesPreferences')} />
+            )}
           </SettingsSection>
           <SettingsSection title="Control appearance">
             {getPlayerControlStyleRows({value: controlStyle, color: colors.primary,
@@ -157,7 +174,7 @@ export default function PlayerSettings({navigation}: Props) {
                     settingsStorage.setOpenVideosFromOtherAppsEnabled(next);
                     setOpenVideosFromOtherApps(next);
                   } catch {
-                    ToastAndroid.show('Unable to update video opening support', ToastAndroid.SHORT);
+                    Toast.show('Unable to update video opening support', Toast.SHORT);
                   } finally {
                     updatingVideoIntents.current = false;
                   }
@@ -189,6 +206,17 @@ export default function PlayerSettings({navigation}: Props) {
             )}
           </SettingsSection>
           <SettingsSection title="Playback">
+            {!isTV && (
+              <SettingsSwitchRow
+                title="Auto-rotate"
+                description="Rotate the player when you turn your device"
+                value={autoRotate}
+                onValueChange={enabled => {
+                  settingsStorage.setPlayerAutoRotateEnabled(enabled);
+                  setAutoRotate(enabled);
+                }}
+              />
+            )}
             <View
               className="px-4 py-3"
               style={{
@@ -224,6 +252,11 @@ export default function PlayerSettings({navigation}: Props) {
               valueDisplay={`${playbackSpeed.toFixed(2)}x`} widestValue="2.00x"
               onValueChange={setPlaybackSpeed}
               onValueChangeFinished={speed => settingsStorage.setPlaybackSpeed(speed)} />
+            <SettingsSliderRow title="Mark as watched at"
+              description="Episodes past this point count as watched and Resume moves to the next one"
+              value={watchedPercent} min={50} max={95} step={5}
+              valueDisplay={`${watchedPercent}%`} widestValue="95%" onValueChange={setWatchedPercent}
+              onValueChangeFinished={value => settingsStorage.setWatchedPercent(value)} />
             {Platform.OS === 'android' && <>
             <SettingsSwitchRow title="Ambient lighting" description="Soft video colors in the black bars around the picture"
               value={ambientVideo} onValueChange={next => {settingsStorage.setAmbientVideoEnabled(next); setAmbientVideo(next);}} />
@@ -250,6 +283,16 @@ export default function PlayerSettings({navigation}: Props) {
               onValueChange={next => {
                 settingsStorage.setBool('useExternalPlayer', next);
                 setOpenExternalPlayer(next);
+              }}
+            />
+            <ExternalAppPreference kind="player" />
+            <SettingsSwitchRow
+              title="Fallback to external player"
+              description="Open automatically in your external player if the internal player fails to play"
+              value={externalPlayerFallback}
+              onValueChange={next => {
+                settingsStorage.setExternalPlayerFallbackEnabled(next);
+                setExternalPlayerFallback(next);
               }}
             />
             <SettingsSwitchRow
@@ -290,14 +333,25 @@ export default function PlayerSettings({navigation}: Props) {
               }}
             />
             <SettingsSwitchRow
+              title="Show remaining time"
+              description="Display time remaining instead of total duration on the timeline (tap time to toggle)"
+              value={showTimeRemaining}
+              onValueChange={next => {
+                settingsStorage.setShowTimeRemaining(next);
+                setShowTimeRemaining(next);
+              }}
+            />
+            <SettingsSwitchRow
               title="Swipe gestures"
               description="Adjust playback with gestures over the video"
               value={enableSwipeGesture}
+              divider={Platform.OS === 'android'}
               onValueChange={next => {
                 settingsStorage.setSwipeGestureEnabled(next);
                 setEnableSwipeGesture(next);
               }}
             />
+            {Platform.OS === 'android' && (
             <SettingsSwitchRow
               title="Volume boost"
               description="Allow volume up to 200% in the built-in Android player"
@@ -307,6 +361,8 @@ export default function PlayerSettings({navigation}: Props) {
                 setEnableVolumeBoost(next);
               }}
             />
+            )}
+            {Platform.OS === 'android' && (
             <SettingsSwitchRow
               title="Download full torrent"
               description={
@@ -321,9 +377,10 @@ export default function PlayerSettings({navigation}: Props) {
                 setTorrentFullDownload(next);
               }}
             />
+            )}
           </SettingsSection>
 
-          <BufferPreference />
+          {Platform.OS === 'android' && <BufferPreference />}
 
       </SettingsPage>
     </TVFocusGuide>

@@ -7,7 +7,7 @@ import { Post } from '../lib/providers/types';
 import { Image } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import useContentStore from '../lib/zustand/contentStore';
+import {useBrowsingProvider} from '../lib/hooks/useVisibleProviders';
 import { settingsStorage } from '../lib/storage';
 import { FlashList } from '@shopify/flash-list';
 import { BlurView } from 'expo-blur';
@@ -23,6 +23,7 @@ import {
   useSafeIsNavFocused,
   useTVNavFocusMemory,
 } from '../lib/tv/useTVNavFocusMemory';
+import { useFloatingTabBarInset } from '../components/navigation/FloatingTabBarInsetContext';
 
 type Props = NativeStackScreenProps<HomeStackParamList, 'ScrollList'>;
 
@@ -141,7 +142,7 @@ const ScrollListCard = memo(({
           backgroundColor: colors.surfaceContainerHigh,
           // Fixed width so focus does not shrink the poster.
           borderWidth: isTV ? 3 : 1,
-          borderColor: isFocused ? focusBorderColor : 'rgba(255, 255, 255, 0.08)',
+          borderColor: isFocused ? focusBorderColor : colors.outlineVariant,
         }}>
         <Image
           source={{
@@ -207,8 +208,8 @@ const ScrollListCard = memo(({
         }
         className={
           viewType === 1
-            ? `text-center ${isFocused ? 'text-white font-bold' : 'text-m3-on-surface'}`
-            : `ml-3.5 flex-1 ${isFocused ? 'text-white font-bold' : 'text-m3-on-surface'}`
+            ? `text-center text-m3-on-surface ${isFocused ? 'font-bold' : ''}`
+            : `ml-3.5 flex-1 text-m3-on-surface ${isFocused ? 'font-bold' : ''}`
         }>
         {item.title}
       </AppText>
@@ -218,6 +219,7 @@ const ScrollListCard = memo(({
 
 const ScrollList = ({ route }: Props): React.ReactElement => {
   const colors = useM3Colors();
+  const floatingTabBarInset = useFloatingTabBarInset();
   const { width: windowWidth } = useWindowDimensions();
   const navigation =
     useNavigation<NativeStackNavigationProp<SearchStackParamList>>();
@@ -226,7 +228,7 @@ const ScrollList = ({ route }: Props): React.ReactElement => {
   const [page, setPage] = useState<number>(1);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isEnd, setIsEnd] = useState<boolean>(false);
-  const provider = useContentStore(state => state.provider);
+  const provider = useBrowsingProvider();
   const [viewType, setViewType] = useState<number>(
     settingsStorage.getListViewType(),
   );
@@ -417,7 +419,7 @@ const ScrollList = ({ route }: Props): React.ReactElement => {
           data={listData}
           numColumns={numColumns}
           key={`view-type-${viewType}-${numColumns}-${Math.round(dominantRatio * 100)}`}
-          contentContainerStyle={{ paddingBottom: 80 }}
+          contentContainerStyle={{ paddingBottom: 80 + floatingTabBarInset }}
           keyExtractor={(item, i) =>
             'isSkeleton' in item ? item.id : `${item.title}-${i}`
           }

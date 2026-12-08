@@ -152,7 +152,8 @@ class RemotePlaybackManager {
     this.assertPlaybackOperation(token);
     if (options.mode === 'ffmpeg') {
       await this.awaitCancelableOperation(
-        remoteDeliveryService.waitForStreamReady(options.sessionId), token,
+        remoteDeliveryService.waitForStreamReady(options.sessionId),
+        token,
       );
     }
     return prepared;
@@ -407,10 +408,23 @@ class RemotePlaybackManager {
   }
 
   /** Single mapping from Cast receiver state to the remote store. */
+  private lastCastDiagnosticKey = '';
+
   handleCastStatus(status: MediaStatus | null, sourceLabel?: string): void {
     const deviceType = useRemoteStore.getState().connectedDevice?.type;
     if (deviceType && deviceType !== 'cast') return;
     if (!status || this.ending) return;
+    const diagnosticKey = JSON.stringify([this.currentSessionId, status.playerState, status.idleReason]);
+    if (diagnosticKey !== this.lastCastDiagnosticKey) {
+      this.lastCastDiagnosticKey = diagnosticKey;
+      console.info('[CastStatus] transition', {
+        sessionId: this.currentSessionId,
+        playerState: status.playerState, idleReason: status.idleReason,
+        position: status.streamPosition, contentType: status.mediaInfo?.contentType,
+        timelineOffset: this.timelineOffset, sourceDuration: this.sourceDuration,
+        changingAudio: this.changingAudio,
+      });
+    }
 
     const supportedCmds =
       typeof status.supportedMediaCommands === 'number'
@@ -479,14 +493,22 @@ class RemotePlaybackManager {
     )
       return;
     if (status.idleReason === MediaPlayerIdleReason.ERROR) {
-      console.warn('Chromecast receiver playback failed', {
+      const failedSessionId = this.currentSessionId;
+      const generation = this.playbackGeneration;
+      console.warn('[CastStatus] receiver playback failed', {
+        sessionId: failedSessionId, idleReason: status.idleReason, position: status.streamPosition,
         contentType: status.mediaInfo?.contentType,
       });
       store.setStatus('error');
       store.cancelSeek();
-      const generation = this.playbackGeneration;
       this.getLastDeliveryError().then(deliveryError => {
-        if (this.ending || generation !== this.playbackGeneration) return;
+        if (
+          this.ending ||
+          this.currentSessionId !== failedSessionId ||
+          generation !== this.playbackGeneration
+        )
+          return;
+        console.warn('[CastStatus] delivery diagnosis', {sessionId: failedSessionId, deliveryError: deliveryError?.replace(/https?:\/\/\S+/g, '[media URL]').slice(0, 240) || 'none recorded'});
         useRemoteStore
           .getState()
           .setErrorMessage(
@@ -632,7 +654,8 @@ class RemotePlaybackManager {
     }
     this.activePayload = payload;
     this.releaseOwnedTorrent(payload.sourceUrl);
-    const operationSessionId = `session_${Crypto.randomUUID()}`;
+    const operationSessionIdBase = `session_${Crypto.randomUUID()}`;
+    let operationSessionId = operationSessionIdBase;
     useRemoteStore.getState().setConnectedDevice(device);
     useRemoteStore.getState().setStatus('loading');
     useRemoteStore.setState({errorMessage: undefined, preparingSubtitle: false});
@@ -823,6 +846,7 @@ class RemotePlaybackManager {
                     .catch(() => {}),
                   operationToken,
                 );
+                operationSessionId = `session_${Crypto.randomUUID()}`;
                 prep = await this.awaitPlaybackOperation(
                   this.preparePlaybackStream(
                     {
@@ -857,6 +881,7 @@ class RemotePlaybackManager {
                   .catch(() => {}),
                 operationToken,
               );
+              operationSessionId = `session_${Crypto.randomUUID()}`;
               prep = await this.awaitPlaybackOperation(
                 this.preparePlaybackStream(
                   {
@@ -1325,6 +1350,7 @@ class RemotePlaybackManager {
     timelineOffset = 0,
     sourceDuration = 0,
     subtitleDeliveryUrl?: string,
+    targetSubtitleTrackId?: string,
   ): Promise<void> {
     const operationToken = this.loadGeneration;
     const session =
@@ -1344,19 +1370,27 @@ class RemotePlaybackManager {
     );
     const subtitles = useRemoteStore.getState().subtitleTracks;
     let deliveryUrl = subtitleDeliveryUrl || mediaUrl;
+    const parseUrlSafe = (value: string): URL | null => {
+      try {
+        return new URL(value);
+      } catch {
+        return null;
+      }
+    };
+    let parsedDelivery = parseUrlSafe(deliveryUrl);
     // Restoring a direct video uses its existing subtitle-only session.
-    if (!/^\/(ffmpeg|hlsout|dlna|proxy|hls)\//.test(new URL(deliveryUrl).pathname) &&
+    if ((!parsedDelivery || !/^\/(ffmpeg|hlsout|dlna|proxy|hls)\//.test(parsedDelivery.pathname)) &&
         subtitles.some(sub => !sub.isEmbedded && sub.uri) && this.currentSessionId) {
       const server = await this.awaitPlaybackOperation(
         remoteDeliveryService.ensureServerStarted(), operationToken,
       );
       deliveryUrl = `${server.baseUrl}/proxy/${this.currentSessionId}/stream`;
+      parsedDelivery = parseUrlSafe(deliveryUrl);
     }
-    const parsedDelivery = new URL(deliveryUrl);
-    const sessionId = /^\/(ffmpeg|hlsout|dlna|proxy|hls)\//.test(parsedDelivery.pathname)
+    const sessionId = parsedDelivery && /^\/(ffmpeg|hlsout|dlna|proxy|hls)\//.test(parsedDelivery.pathname)
       ? parsedDelivery.pathname.split('/')[2] : undefined;
     const validSubs = subtitles.map((sub, ordinal) => {
-      if (!sessionId) return undefined;
+      if (!sessionId || !parsedDelivery) return undefined;
       if (sub.isEmbedded && sub.index !== undefined) {
         return {...sub, uri: withSubtitleDelay(`${parsedDelivery.origin}/subtitle/${sessionId}/${sub.index}.vtt`), contentType: 'text/vtt'};
       }
@@ -1468,7 +1502,10 @@ class RemotePlaybackManager {
     });
 
     try {
-      const selectedId = useRemoteStore.getState().activeSubtitleTrackId;
+      const selectedId =
+        targetSubtitleTrackId !== undefined
+          ? targetSubtitleTrackId
+          : useRemoteStore.getState().activeSubtitleTrackId;
       await this.prepareSubtitleForPlayback(
         selectedId ? this.registeredSubtitleUrls.get(selectedId) : undefined,
         operationToken,
@@ -1483,7 +1520,9 @@ class RemotePlaybackManager {
         contentUrl: sanitizeUrlForLog(mediaUrl),
       });
       const selectedSubtitleId =
-        useRemoteStore.getState().activeSubtitleTrackId;
+        targetSubtitleTrackId !== undefined
+          ? targetSubtitleTrackId
+          : useRemoteStore.getState().activeSubtitleTrackId;
       const selectedCastTrackId = selectedSubtitleId
         ? this.registeredCastTrackIds.get(selectedSubtitleId)
         : undefined;
@@ -1777,28 +1816,30 @@ class RemotePlaybackManager {
             const subs = useRemoteStore.getState().subtitleTracks;
             const sub = subs.find(s => s.id === trackId);
             let castTrackId = this.registeredCastTrackIds.get(trackId);
+            let reloadedWithTarget = false;
             // Chromecast takes text tracks only with the load, so a file added
             // during playback needs a reload at the current position.
             if (sub && castTrackId === undefined && !this.activeRemux &&
                 !sub.isEmbedded && isServableExternalSubtitle(sub.uri)) {
-              await this.reloadCastWithSubtitles(operationToken);
+              await this.reloadCastWithSubtitles(operationToken, trackId);
               castTrackId = this.registeredCastTrackIds.get(trackId);
+              reloadedWithTarget = true;
             }
             if (!sub || castTrackId === undefined) {
               throw new Error(
                 'This subtitle track is not available on Chromecast',
               );
             }
-            {
+            if (!reloadedWithTarget) {
               const subtitleUrl = this.registeredSubtitleUrls.get(trackId);
               if (!subtitleUrl)
                 throw new Error('Subtitle URL is unavailable');
               await this.prepareSubtitleForPlayback(subtitleUrl, operationToken);
+              await this.awaitPlaybackOperation(
+                client.setActiveTrackIds([castTrackId]),
+                operationToken,
+              );
             }
-            await this.awaitPlaybackOperation(
-              client.setActiveTrackIds([castTrackId]),
-              operationToken,
-            );
           }
           useRemoteStore.getState().setActiveSubtitleTrackId(trackId);
         } catch (e: any) {
@@ -1881,15 +1922,22 @@ class RemotePlaybackManager {
   }
 
   /** Loads the current Chromecast media again with the current subtitle list. */
-  private async reloadCastWithSubtitles(operationToken: number): Promise<void> {
+  private async reloadCastWithSubtitles(
+    operationToken: number,
+    targetSubtitleTrackId?: string,
+  ): Promise<void> {
     const payload = this.activePayload;
     if (!payload || !this.activePlayUrl)
       throw new Error('Nothing is playing on the receiver');
     const position = useRemoteStore.getState().currentTime;
     let subtitleDeliveryUrl: string | undefined;
+    let parsedActive: URL | null = null;
+    try {
+      parsedActive = new URL(this.activePlayUrl);
+    } catch {}
     // A direct video has no phone session unless it started with external
     // subtitles; register one so the receiver can fetch the new file.
-    if (!/^\/(ffmpeg|hlsout|dlna|proxy|hls)\//.test(new URL(this.activePlayUrl).pathname)) {
+    if (!parsedActive || !/^\/(ffmpeg|hlsout|dlna|proxy|hls)\//.test(parsedActive.pathname)) {
       const previousSessionId = this.currentSessionId;
       const sessionId = `session_${Crypto.randomUUID()}`;
       const session = await this.awaitPlaybackOperation(
@@ -1917,6 +1965,7 @@ class RemotePlaybackManager {
       this.timelineOffset,
       this.sourceDuration,
       subtitleDeliveryUrl,
+      targetSubtitleTrackId,
     );
   }
 
@@ -1931,9 +1980,10 @@ class RemotePlaybackManager {
   private async reloadRemuxedStream(
     track: RemoteAudioTrack | undefined,
     seekPosition?: number,
+    seekRequestId?: number,
   ): Promise<void> {
     if (isTV || !this.activePayload) return;
-    if (this.changingAudio)
+    if (seekPosition === undefined && this.changingAudio)
       throw new Error('A remote track change or seek is already in progress');
 
     const device = useRemoteStore.getState().connectedDevice;
@@ -1947,12 +1997,20 @@ class RemotePlaybackManager {
     const entryGen = this.playbackGeneration;
 
     return this.enqueueOperation(async () => {
-      if (
+      if (seekRequestId !== undefined) {
+        if (
+          seekRequestId !== this.seekRequestId ||
+          this.ending ||
+          !this.activePayload
+        )
+          return;
+      } else if (
         entryGen !== this.playbackGeneration ||
         this.ending ||
         !this.activePayload
-      )
+      ) {
         return;
+      }
 
       const currentDevice = useRemoteStore.getState().connectedDevice;
       if (!currentDevice) return;
@@ -1963,6 +2021,13 @@ class RemotePlaybackManager {
         track?.id === currentState.activeAudioTrackId
       )
         return;
+
+      const resolvedTrack =
+        seekRequestId !== undefined
+          ? currentState.audioTracks.find(
+              t => t.id === currentState.activeAudioTrackId,
+            ) || currentState.audioTracks[0]
+          : track;
 
       this.playbackGeneration++;
       this.changingAudio = true;
@@ -1977,7 +2042,7 @@ class RemotePlaybackManager {
       const previousByteRangeSeek = this.activeByteRangeSeek;
       const previousDuration = this.sourceDuration;
       const mediaDuration = this.sourceDuration || currentState.duration || 0;
-      const nextSessionId = `session_${Crypto.randomUUID()}`;
+      let nextSessionId = `session_${Crypto.randomUUID()}`;
       let nextSessionLoadedOnDevice = false;
       let prep: any = null;
       let usedEngine: 'hls' | 'ffmpeg' = 'ffmpeg';
@@ -2010,10 +2075,10 @@ class RemotePlaybackManager {
                   sourceUrl,
                   isLocal: this.activePayload.isLocal,
                   headers: this.activePayload.headers,
-                  audioTrackIndex: track?.index ?? 0,
+                  audioTrackIndex: resolvedTrack?.index ?? 0,
                   mode: 'hls',
                   startPositionSeconds: currentPosition,
-                  audioCodec: track?.codec,
+                  audioCodec: resolvedTrack?.codec,
                   durationSeconds: mediaDuration,
                   mimeType: 'video/mp4',
                 },
@@ -2031,6 +2096,7 @@ class RemotePlaybackManager {
                   .catch(() => {}),
                 operationToken,
               );
+              nextSessionId = `session_${Crypto.randomUUID()}`;
               prep = await this.awaitPlaybackOperation(
                 this.preparePlaybackStream(
                   {
@@ -2038,10 +2104,10 @@ class RemotePlaybackManager {
                     sourceUrl,
                     isLocal: this.activePayload.isLocal,
                     headers: this.activePayload.headers,
-                    audioTrackIndex: track?.index ?? 0,
+                    audioTrackIndex: resolvedTrack?.index ?? 0,
                     mode: 'ffmpeg',
                     startPositionSeconds: currentPosition,
-                    audioCodec: track?.codec,
+                    audioCodec: resolvedTrack?.codec,
                     durationSeconds: mediaDuration,
                     mimeType: 'video/mp4',
                   },
@@ -2063,6 +2129,7 @@ class RemotePlaybackManager {
                 .catch(() => {}),
               operationToken,
             );
+            nextSessionId = `session_${Crypto.randomUUID()}`;
             prep = await this.awaitPlaybackOperation(
               this.preparePlaybackStream(
                 {
@@ -2070,10 +2137,10 @@ class RemotePlaybackManager {
                   sourceUrl,
                   isLocal: this.activePayload.isLocal,
                   headers: this.activePayload.headers,
-                  audioTrackIndex: track?.index ?? 0,
+                  audioTrackIndex: resolvedTrack?.index ?? 0,
                   mode: 'ffmpeg',
                   startPositionSeconds: currentPosition,
-                  audioCodec: track?.codec,
+                  audioCodec: resolvedTrack?.codec,
                   durationSeconds: mediaDuration,
                   mimeType: 'video/mp4',
                 },
@@ -2091,10 +2158,10 @@ class RemotePlaybackManager {
                 sourceUrl,
                 isLocal: this.activePayload.isLocal,
                 headers: this.activePayload.headers,
-                audioTrackIndex: track?.index ?? 0,
+                audioTrackIndex: resolvedTrack?.index ?? 0,
                 mode: 'ffmpeg',
                 startPositionSeconds: currentPosition,
-                audioCodec: track?.codec,
+                audioCodec: resolvedTrack?.codec,
                 durationSeconds: mediaDuration,
                 mimeType: 'video/mp4',
               },
@@ -2164,7 +2231,7 @@ class RemotePlaybackManager {
         this.activeByteRangeSeek = Boolean(prep.byteRangeSeek);
         this.sourceDuration = prep.durationSeconds || mediaDuration;
         this.activeRemuxEngine = usedEngine;
-        useRemoteStore.getState().setActiveAudioTrackId(track?.id ?? currentState.activeAudioTrackId);
+        useRemoteStore.getState().setActiveAudioTrackId(resolvedTrack?.id ?? currentState.activeAudioTrackId);
         if (currentState.status === 'paused')
           useRemoteStore.getState().setStatus('paused');
         if (previousSessionId && previousSessionId !== nextSessionId) {
@@ -2282,7 +2349,7 @@ class RemotePlaybackManager {
                       sourceDuration: prep.durationSeconds || mediaDuration,
                       engine: usedEngine,
                       byteRangeSeek: Boolean(prep.byteRangeSeek),
-                      audioTrackId: track?.id ?? currentState.activeAudioTrackId,
+                      audioTrackId: resolvedTrack?.id ?? currentState.activeAudioTrackId,
                     }
                   : undefined,
             }),
@@ -2500,7 +2567,7 @@ class RemotePlaybackManager {
           const track =
             state.audioTracks.find(t => t.id === state.activeAudioTrackId) ||
             state.audioTracks[0];
-          await this.reloadRemuxedStream(track, seconds);
+          await this.reloadRemuxedStream(track, seconds, requestId);
         } else {
           await this.castClient.seek({
             position: Math.max(0, seconds - this.timelineOffset),
@@ -2512,7 +2579,7 @@ class RemotePlaybackManager {
           const track =
             state.audioTracks.find(t => t.id === state.activeAudioTrackId) ||
             state.audioTracks[0];
-          await this.reloadRemuxedStream(track, seconds);
+          await this.reloadRemuxedStream(track, seconds, requestId);
         } else {
           await dlnaService.seek(device, seconds);
         }
@@ -2526,11 +2593,19 @@ class RemotePlaybackManager {
             ? this.timelineOffset
             : undefined,
         );
+      if (!useRemoteStore.getState().pendingSeek && this.seekTimer) {
+        clearTimeout(this.seekTimer);
+        this.seekTimer = null;
+      }
       remoteDeliveryService
         .updateMediaPlayback({position: seconds})
         .catch(() => {});
     } catch (e) {
       if (requestId !== this.seekRequestId) return;
+      if (this.seekTimer) {
+        clearTimeout(this.seekTimer);
+        this.seekTimer = null;
+      }
       useRemoteStore.getState().cancelSeek(requestId);
       if (isRemotePlaybackCanceled(e)) return;
       console.warn('Remote seek failed:', e);
@@ -2917,6 +2992,7 @@ class RemotePlaybackManager {
   }
 
   stop(): Promise<void> {
+    console.info('[CastStatus] stop requested', {sessionId: this.currentSessionId});
     this.pendingRetirements.clear();
     this.lastReceiverUri = '';
     this.cancelQueuedSeek();

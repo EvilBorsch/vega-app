@@ -36,7 +36,17 @@ jest.mock('../src/lib/tv/constants', () => ({
 }));
 jest.mock('@expo/vector-icons/MaterialCommunityIcons', () => 'Icon');
 jest.mock('@expo/vector-icons/MaterialIcons', () => 'Icon');
-jest.mock('../src/theme/M3PaletteContext', () => ({useM3HostTheme: () => ({})}));
+jest.mock('../src/lib/tv/useTVFocusBorderColor', () => ({
+  useTVFocusBorderColor: () => '#fff',
+}));
+jest.mock('../src/theme/M3PaletteContext', () => {
+  const actual = jest.requireActual('../src/theme/M3PaletteContext');
+  return {
+    ...actual,
+    useM3Colors: () => actual.fallbackPalette,
+    useM3HostTheme: () => ({colorScheme: 'dark'}),
+  };
+});
 jest.mock('@expo/ui/jetpack-compose', () => ({Host: 'Host', Slider: 'Slider'}));
 jest.mock('@expo/ui/jetpack-compose/modifiers', () => ({fillMaxWidth: () => ({})}));
 jest.mock('../src/components/tv', () => {
@@ -168,10 +178,20 @@ it('automatically saves visibility and keeps hidden controls available to restor
   const {tree, press, onSave} = makeEditor();
   act(() => tree.root.findAllByProps({accessibilityLabel: 'Move audio'})[0].props.onAccessibilityTap());
   press('Hide control');
-  expect(onSave.mock.calls.at(-1)![1]).toEqual(['audio']);
+  expect(onSave.mock.calls.at(-1)![1]).toEqual(['rotate', 'audio']);
   expect(onSave.mock.calls.at(-1)![0].bottom).toContain('audio');
   press('Show control');
-  expect(onSave.mock.calls.at(-1)![1]).toEqual([]);
+  expect(onSave.mock.calls.at(-1)![1]).toEqual(['rotate']);
+  act(() => tree.unmount());
+});
+
+it('can show Rotate and resets it to hidden', () => {
+  const {tree, press, onSave} = makeEditor();
+  act(() => tree.root.findAllByProps({accessibilityLabel: 'Move rotate'})[0].props.onAccessibilityTap());
+  press('Show control');
+  expect(onSave.mock.calls.at(-1)![1]).not.toContain('rotate');
+  press('Reset');
+  expect(onSave.mock.calls.at(-1)![1]).toContain('rotate');
   act(() => tree.unmount());
 });
 
@@ -188,6 +208,23 @@ it('keeps drag gestures stable and saves only the completed drop', () => {
   press('To top');
   expect(onHaptic).toHaveBeenCalledTimes(3);
   expect(onSave.mock.calls.at(-1)![0].top).toEqual(['sleep', 'lock', 'cast', 'decoder', 'audio']);
+  act(() => tree.unmount());
+});
+
+it('supports dragging a control to the empty right side, then moving it back', () => {
+  const {tree, press, onSave} = makeEditor();
+  const token = () => tree.root.findAllByType(GestureDetector).find(node =>
+    node.findAllByProps({accessibilityLabel: 'Move audio'}).length > 0)!;
+  const width = Math.max(240, Math.min(600, RN.Dimensions.get('window').width - 32) - 28);
+
+  act(() => token().props.gesture.pan.start({x: 10, y: 10, absoluteX: 10, absoluteY: 106}));
+  act(() => token().props.gesture.pan.end({absoluteX: width * 0.75, absoluteY: 108}));
+  expect(onSave.mock.calls.at(-1)![0].bottomRight).toEqual(['audio']);
+  expect(onSave.mock.calls.at(-1)![0].bottom).not.toContain('audio');
+
+  press('To bottom left');
+  expect(onSave.mock.calls.at(-1)![0].bottomRight).toEqual([]);
+  expect(onSave.mock.calls.at(-1)![0].bottom).toContain('audio');
   act(() => tree.unmount());
 });
 
@@ -259,7 +296,8 @@ it('routes TV selection into actions and Up back to the selected tile and header
     act(() => jest.advanceTimersByTime(50));
     expect(focus).toHaveBeenCalledWith(123, 'requestTVFocus', []);
     expect(button('Move left').props.nextFocusUp).toBe(123);
-    expect(button('To bottom').props.nextFocusUp).toBe(123);
+    expect(button('To bottom left').props.nextFocusUp).toBe(123);
+    expect(button('To bottom right').props.nextFocusUp).toBe(123);
   } finally {
     act(() => tree?.unmount());
     handle.mockRestore(); focus.mockRestore(); jest.useRealTimers();

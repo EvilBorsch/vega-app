@@ -2,7 +2,6 @@ import {useFocusEffect} from '@react-navigation/native';
 import React, {useState, useEffect, useMemo, useCallback, useRef} from 'react';
 import {
   View,
-  StatusBar,
   ScrollView,
   FlatList,
   RefreshControl,
@@ -20,6 +19,7 @@ import {
   ProviderSource,
 } from '../../lib/storage/extensionStorage';
 import {extensionManager} from '../../lib/services/ExtensionManager';
+import {providerManager} from '../../lib/services/ProviderManager';
 import {
   updateProvidersService,
   UpdateInfo,
@@ -28,6 +28,9 @@ import ReactNativeHapticFeedback from 'react-native-haptic-feedback';
 import {settingsStorage} from '../../lib/storage';
 import ProviderSourceManager from './components/ProviderSourceManager';
 import ProviderCard, {ProviderTestStatus} from './components/ProviderCard';
+import {isProviderVisible} from '../../lib/hooks/useVisibleProviders';
+import {deprecatedProviderKeys} from '../../lib/providers/deprecatedProviders';
+import useNavigationPreferencesStore from '../../lib/zustand/navigationPreferencesStore';
 import {
   ProviderDiagnosticError,
   testProvider,
@@ -41,11 +44,13 @@ import ProviderTestProgressDialog, {
 } from '../../components/ProviderTestProgressDialog';
 import ProviderSettingsModal from './components/ProviderSettingsModal';
 import type {ProviderDiagnosticProgress} from '../../lib/services/providerDiagnostics';
+import {useSettingsTopBlur} from '../../components/ui/SettingsTopBlur';
 import AppText from '../../components/ui/Text';
 import {useM3Colors} from '../../theme/M3PaletteContext';
 import {TVFocusable, TVFocusGuide} from '../../components/tv';
 import {isTV} from '../../lib/tv';
 import useTVNavigationStore from '../../lib/zustand/tvNavigationStore';
+import {useFloatingTabBarInset} from '../../components/navigation/FloatingTabBarInsetContext';
 
 type Props = NativeStackScreenProps<SettingsStackParamList, 'Extensions'>;
 
@@ -102,12 +107,15 @@ const Extensions = ({navigation, route}: Props) => {
     };
   }, [registerBackFocus]);
   const colors = useM3Colors();
+  const floatingTabBarInset = useFloatingTabBarInset();
+  const {topInset} = useSettingsTopBlur();
   const primary = colors.primary;
   const activeExtensionProvider = useContentStore(state => state.provider);
   const setActiveExtensionProvider = useContentStore(
     state => state.setProvider,
   );
   const installedProviders = useContentStore(state => state.installedProviders);
+  const hideAdultProviders = useNavigationPreferencesStore(state => state.hideAdultProviders);
   const availableProviders = useContentStore(state => state.availableProviders);
   const setInstalledProviders = useContentStore(
     state => state.setInstalledProviders,
@@ -142,6 +150,7 @@ const Extensions = ({navigation, route}: Props) => {
   const [activeSourceAuthor, setActiveSourceAuthor] = useState<string>(
     extensionStorage.getProviderSource()?.author || '',
   );
+  const [deprecatedKeys, setDeprecatedKeys] = useState<Set<string>>(new Set());
   const showDialog = (
     title: string,
     message: string,
@@ -149,16 +158,27 @@ const Extensions = ({navigation, route}: Props) => {
     actions?: AppDialogAction[],
   ) => setDialog({title, message, variant, actions});
 
+  const goBackToSettings = useCallback(() => {
+    if (navigation?.canGoBack?.()) {
+      navigation.goBack();
+    } else {
+      navigation.reset({
+        index: 0,
+        routes: [{name: 'Settings'}],
+      });
+    }
+  }, [navigation]);
+
   // Register only while this screen is focused. A hidden screen in a
   // mounted tab or stack must not swallow back presses.
   useFocusEffect(
     useCallback(() => {
       const backSub = BackHandler.addEventListener('hardwareBackPress', () => {
-        navigation.navigate('Settings');
+        goBackToSettings();
         return true;
       });
       return () => backSub.remove();
-    }, [navigation]),
+    }, [goBackToSettings]),
   );
 
   // Load providers immediately on component mount (synchronous 0ms load)
@@ -203,6 +223,9 @@ const Extensions = ({navigation, route}: Props) => {
       : [];
     setInstalledProviders(installed);
     setAvailableProviders(available.filter(item => item && !item.disabled));
+    // The manifest keeps disabled providers, so an installed one can still be
+    // recognised as withdrawn by its author.
+    setDeprecatedKeys(deprecatedProviderKeys(available, selectedAuthor));
     setActiveSourceAuthor(selectedAuthor);
   };
 
@@ -237,7 +260,7 @@ const Extensions = ({navigation, route}: Props) => {
     const providerKey = `${provider.source?.author || ''}:${provider.value}`;
     setUpdatingProvider(providerKey);
     try {
-      const success = await updateProvidersService.updateProvider(provider);
+      const success = await updateProvidersService.updateProvider(provider, {throwOnError: true});
       if (success) {
         loadProviders();
         await checkForUpdates();
@@ -556,11 +579,12 @@ const Extensions = ({navigation, route}: Props) => {
         ...(existing || {}),
         ...item,
         hasSettings: Boolean(item.hasSettings || existing?.hasSettings),
+        adult: existing?.adult ?? item.adult,
       });
     }
 
-    return Array.from(providersMap.values());
-  }, [availableProviders, installedProviders]);
+    return Array.from(providersMap.values()).filter(item => isProviderVisible(item, hideAdultProviders));
+  }, [availableProviders, hideAdultProviders, installedProviders]);
 
   const installedKeys = useMemo(
     () => new Set(installedProviders.map(providerListKey)),
@@ -597,6 +621,25 @@ const Extensions = ({navigation, route}: Props) => {
           testStatus={providerTestStatuses[itemKey] || 'untested'}
           hasUpdate={hasUpdate}
           hasSettings={item.hasSettings}
+          deprecated={isInstalled && deprecatedKeys.has(itemKey)}
+          onDeprecatedPress={() =>
+            showDialog(
+              'Provider removed by its author',
+              `${
+                item.display_name || 'This provider'
+              } was withdrawn by its author and is no longer listed. It still works from the installed copy, but it will not receive fixes or updates. Uninstalling it is recommended.`,
+              'warning',
+              [
+                {label: 'Keep', variant: 'default'},
+                {
+                  label: 'Uninstall',
+                  variant: 'destructive',
+                  testID: `deprecated-uninstall-${item.value}`,
+                  onPress: () => handleUninstallProvider(item),
+                },
+              ],
+            )
+          }
           primary={primary}
           onActivate={() => handleSetActiveProvider(item)}
           onInstall={() => handleInstallProvider(item)}
@@ -616,14 +659,15 @@ const Extensions = ({navigation, route}: Props) => {
       updatingProvider,
       updatesByKey,
       providerTestStatuses,
+      deprecatedKeys,
       primary,
     ],
   );
 
   return (
     <TVFocusGuide autoFocus={true} trapFocusRight={true} trapFocusDown={true} style={{flex: 1}}>
-      <View style={{flex: 1, height: '100%', width: '100%', backgroundColor: colors.background, paddingTop: isTV ? 40 : 20}}>
-        <StatusBar backgroundColor={colors.background} barStyle="light-content" />
+      <View style={{flex: 1, height: '100%', width: '100%', backgroundColor: colors.background, paddingTop: isTV ? 40 : 20 + topInset}}>
+
         <View className="flex-row items-center justify-between px-4 pb-4 pt-2">
           <TVFocusable
             ref={backButtonRef}
@@ -632,7 +676,7 @@ const Extensions = ({navigation, route}: Props) => {
             hasTVPreferredFocus={isTV}
             accessibilityRole="button"
             accessibilityLabel="Back to settings"
-            onPress={() => navigation.navigate('Settings')}
+            onPress={goBackToSettings}
             borderRadius={16}
             focusScale={1.12}
             style={{
@@ -681,11 +725,33 @@ const Extensions = ({navigation, route}: Props) => {
         primary={primary}
         pendingSource={route.params?.addSource}
         pendingSourceRequestId={route.params?.requestId}
-        onSourceChanged={async (source: ProviderSource | undefined) => {
+        onSourceChanged={async (
+          source: ProviderSource | undefined,
+          options?: {
+            skipRefresh?: boolean;
+            clearedProviderValues?: string[];
+            autoInstalledProvider?: ProviderExtension;
+          },
+        ) => {
+          for (const value of options?.clearedProviderValues || []) {
+            providerManager.clearProviderState(value);
+          }
           const author = source?.author || '';
           setActiveSourceAuthor(author);
           loadProviders(author);
-          await refreshProviders(author);
+          if (options?.autoInstalledProvider) {
+            const installed = extensionStorage.getInstalledProviders() || [];
+            const current = useContentStore.getState().provider;
+            const currentIsInstalled = installed.some(item =>
+              isSameProvider(item, current),
+            );
+            if (!current?.value || !currentIsInstalled) {
+              setActiveExtensionProvider(options.autoInstalledProvider);
+            }
+          }
+          if (!options?.skipRefresh) {
+            await refreshProviders(author);
+          }
         }}
       />
 
@@ -713,7 +779,7 @@ const Extensions = ({navigation, route}: Props) => {
         focusable={false}
         accessible={false}
         style={{flex: 1, marginTop: 12}}
-        contentContainerStyle={{paddingBottom: 48}}
+        contentContainerStyle={{paddingBottom: 48 + floatingTabBarInset}}
         onScroll={handleScroll}
         scrollEventThrottle={16}
         refreshControl={
@@ -756,7 +822,7 @@ const Extensions = ({navigation, route}: Props) => {
       ) : (
       <FlatList
         style={{flex: 1, marginTop: 12}}
-        contentContainerStyle={{paddingBottom: 48}}
+        contentContainerStyle={{paddingBottom: 48 + floatingTabBarInset}}
         data={currentData}
         keyExtractor={providerListKey}
         renderItem={renderProviderCard}

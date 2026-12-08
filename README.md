@@ -35,15 +35,14 @@ https://web.vega-app.in
 
 <br>
 
-## Add or Create Provider source
-> [!TIP]
-> Follow the guide here https://vega.8man.in/guide/adding-providers
-
 ##
 <!--  ![Screenshots](https://github.com/user-attachments/assets/b86af756-e66e-4ae7-b2af-61b25cfd8d4e) -->
-<!--<img width="2712" height="1220" alt="Screenshot_2026-08-11-20-07-17-817_com vega" src="https://github.com/user-attachments/assets/e7de4085-fcb1-4504-92e3-a4f011adc879" /> -->
+<!-- <img width="2712" height="1220" alt="Screenshot_2026-08-11-20-07-17-817_com vega" src="https://github.com/user-attachments/assets/e7de4085-fcb1-4504-92e3-a4f011adc879" />  -->
+<img width="2712" height="1220" alt="Local File Episode List" src="https://github.com/user-attachments/assets/a4db2edf-90ac-4822-ad64-cb26234cf2bf" />
+
+
 Play any local or remote video
-<img width="2946" height="1324" alt="Untitled design" src="https://github.com/user-attachments/assets/76b6adee-861d-4cc9-88c7-d029d0ab2137" />
+<!-- <img width="2946" height="1324" alt="Untitled design" src="https://github.com/user-attachments/assets/76b6adee-861d-4cc9-88c7-d029d0ab2137" /> -->
 
 
 
@@ -90,10 +89,15 @@ Dev
 Build apk/aab
 https://reactnative.dev/docs/signed-apk-android
 
+## iOS / iPhone Support
+- Targets **iOS 26+** and shares Vega's React Native screens and provider system with Android.
+- Native **Dolby Vision & HDR playback** via `AVPlayer` with an `AetherEngine` 7.77.0 compatibility bridge for MKV and other containers.
+- Build an unsigned IPA locally on macOS/Xcode (`npm run ios:unsigned`), download it alongside the TV APK and AAB from the `Action build` draft release built on pushes to `main`, or trigger the manual `iOS port build` workflow in [vega-org/vega-app](https://github.com/vega-org/vega-app), then sign before installing on a device.
+- **Current limitations:** Direct magnet/peer-to-peer torrent playback and torrent downloads require an iOS torrent engine and are not currently supported on iOS.
+
 ---
 > [!IMPORTANT]
 > Vega App does not host, store, or provide any media content. It is not affiliated with or connected to any external providers or extensions. All content accessed through the app is managed and sourced directly by the user via third-party tools or integrations. Vega App has no control over it.
-
 
 ## Leave a star if this was helpful
 
@@ -104,4 +108,3 @@ https://reactnative.dev/docs/signed-apk-android
    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=vega-org/vega-app&type=date&legend=top-left&sealed_token=ajfKjwdP9VUHI3OOuOW40FrTlJWZRFXQqjUVf51d1HcT6QFCcR2mvv8ykA_FM5u7a9rqhzNtERwdQjth0A63L5tRJ6ImisXf5ktSU4eYU-SB1m3-xp5HOQ" />
  </picture>
 </a>
-

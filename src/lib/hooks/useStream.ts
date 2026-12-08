@@ -1,10 +1,13 @@
+import {isExcludedQuality} from '../streamQuality';
 import {useSavedSubtitles} from './useSavedSubtitles';
 import {savedSubtitleTrack, subtitleVideoKey} from '../subtitles/savedSubtitles';
 import {deduplicateVideoTracks} from '../player/playbackQuality';
 import {externalVideoStream} from '../services/videoIntent';
 import { useQuery } from '@tanstack/react-query';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { ToastAndroid } from 'react-native';
+import {Platform} from 'react-native';
+import {Toast} from '../../platform/feedback';
+import {isTorrentStream} from '../torrentStream';
 import {getStreamSources} from '../services/getStreamSources';
 import { settingsStorage } from '../storage';
 import { ifExists } from '../file/ifExists';
@@ -196,16 +199,67 @@ export const getDownloadedSubtitlesForMedia = (
     const isSub =
       item.isSubtitle ||
       isSubtitleDownloadItem(item) ||
-      item.displayFileName?.endsWith('.vtt') ||
-      item.displayFileName?.endsWith('.srt') ||
-      item.filePath?.endsWith('.vtt') ||
-      item.filePath?.endsWith('.srt');
+      /\.(vtt|srt)$/i.test(item.displayFileName || '') ||
+      /\.(vtt|srt)$/i.test(item.filePath || '');
 
     if (!isSub) {
       return false;
     }
 
     const episodeSourceLink = activeEpisode?.sourceLink || activeEpisode?.link;
+    const isSingleEpisode =
+      !routeParams?.episodeList || routeParams.episodeList.length <= 1;
+    const initialEpisode =
+      typeof routeParams?.linkIndex === 'number'
+        ? routeParams.episodeList?.[routeParams.linkIndex]
+        : undefined;
+    const isInitialEpisode =
+      Boolean(initialEpisode) &&
+      ((initialEpisode.id &&
+        activeEpisode?.id &&
+        initialEpisode.id === activeEpisode.id) ||
+        (initialEpisode.link &&
+          activeEpisode?.link &&
+          initialEpisode.link === activeEpisode.link) ||
+        (initialEpisode.sourceLink &&
+          activeEpisode?.sourceLink &&
+          initialEpisode.sourceLink === activeEpisode.sourceLink) ||
+        initialEpisode.title === activeEpisode?.title);
+    const activeLocalPath = isLocalPath(activeEpisode?.link)
+      ? activeEpisode.link
+      : isLocalPath(activeEpisode?.filePath)
+        ? activeEpisode.filePath
+        : (isSingleEpisode || isInitialEpisode) &&
+            isLocalPath(routeParams?.directUrl)
+          ? routeParams.directUrl
+          : undefined;
+
+    if (
+      activeEpisode?.id &&
+      item.id.startsWith(`${activeEpisode.id}_subtitle_`)
+    ) {
+      return true;
+    }
+
+    const matchedVideoDownload = allDownloads.find(
+      candidate =>
+        candidate.status === 'completed' &&
+        Boolean(candidate.filePath) &&
+        !candidate.isSubtitle &&
+        !isSubtitleDownloadItem(candidate) &&
+        ((activeLocalPath && candidate.filePath === activeLocalPath) ||
+          (episodeSourceLink &&
+            (candidate.sourceLink === episodeSourceLink ||
+              candidate.url === episodeSourceLink ||
+              candidate.filePath === episodeSourceLink))),
+    );
+    if (
+      matchedVideoDownload?.id &&
+      item.id.startsWith(`${matchedVideoDownload.id}_subtitle_`)
+    ) {
+      return true;
+    }
+
     if (episodeSourceLink && item.sourceLink === episodeSourceLink) {
       return true;
     }
@@ -235,11 +289,9 @@ export const getDownloadedSubtitlesForMedia = (
       }
     }
 
-    if (routeParams?.directUrl) {
-      const videoBase = routeParams.directUrl.substring(
-        0,
-        routeParams.directUrl.lastIndexOf('.'),
-      );
+    if (activeLocalPath) {
+      const lastDot = activeLocalPath.lastIndexOf('.');
+      const videoBase = lastDot > 0 ? activeLocalPath.substring(0, lastDot) : '';
       if (videoBase && item.filePath.startsWith(videoBase)) {
         return true;
       }
@@ -250,23 +302,23 @@ export const getDownloadedSubtitlesForMedia = (
 
   return downloadedSubs.map(sub => {
     const isVtt =
-      sub.videoType === 'vtt' ||
-      sub.filePath?.endsWith('.vtt') ||
-      sub.displayFileName?.endsWith('.vtt');
+      sub.videoType?.toLowerCase().includes('vtt') ||
+      /\.vtt$/i.test(sub.filePath || '') ||
+      /\.vtt$/i.test(sub.displayFileName || '');
     const uri =
       sub.filePath.startsWith('file://') ||
-        sub.filePath.startsWith('content://')
+      sub.filePath.startsWith('content://')
         ? sub.filePath
         : `file://${sub.filePath}`;
 
     let title = sub.episodeName || sub.title;
     let language = 'en';
     const match =
-      sub.title.match(/subtitle\s+([a-zA-Z]+)/i) ||
-      sub.id.match(/_subtitle_(.+)$/);
-    if (match) {
-      title = match[1];
-      language = match[1];
+      sub.id.match(/_subtitle_(.+)$/) ||
+      sub.title.match(/subtitle\s+([a-zA-Z]+)/i);
+    if (match?.[1]?.trim()) {
+      title = match[1].trim();
+      language = match[1].trim();
     }
 
     return {
@@ -449,6 +501,8 @@ export const getStreamQueryKey = (
 // list stays fresh and retries exactly like one the player loaded itself.
 export const streamQueryOptions = {
   staleTime: 5 * 60 * 1000, // 5 minutes
+  // Local downloaded files must resolve even if onlineManager ever reports offline.
+  networkMode: 'always' as const,
   gcTime: 30 * 60 * 1000, // 30 minutes
   retry: (failureCount: number, streamFailure: Error) => {
     if (streamFailure.message?.includes('WAF')) return false;
@@ -549,7 +603,7 @@ export const fetchStreamList = async ({
       // Filter out excluded qualities
       const excludedQualities = settingsStorage.getExcludedQualities() || [];
       const filteredQualities = data?.filter(
-        streamItem => !excludedQualities.includes(streamItem?.quality + 'p'),
+        streamItem => !isExcludedQuality(streamItem?.quality, excludedQualities),
       );
 
       remoteStreams =
@@ -574,9 +628,24 @@ export const fetchStreamList = async ({
   const onlineStreams = remoteStreams.filter(
     stream => !localStream || stream.link !== localStream.link,
   );
-  const finalStreams = localStream && !isLocalFailed()
-    ? [localStream, ...onlineStreams]
-    : onlineStreams;
+  const supportedOnlineStreams =
+    Platform?.OS === 'ios'
+      ? onlineStreams.filter(stream => !isTorrentStream(stream))
+      : onlineStreams;
+  if (
+    Platform?.OS === 'ios' &&
+    onlineStreams.length > 0 &&
+    supportedOnlineStreams.length === 0 &&
+    !(localStream && !isLocalFailed())
+  ) {
+    throw new Error(
+      'Torrent streaming is not supported on iOS yet. Try another server or provider.',
+    );
+  }
+  const finalStreams =
+    localStream && !isLocalFailed()
+      ? [localStream, ...supportedOnlineStreams]
+      : supportedOnlineStreams;
 
   if (finalStreams.length === 0) {
     throw new Error('No streams available');
@@ -612,6 +681,10 @@ export const useStream = ({
   const episodeSwitchedRef = useRef(false);
   const selectStream = useCallback((selection: React.SetStateAction<Stream>) => {
     awaitingSourceChoice.current = false;
+    if (typeof selection !== 'function' && isLocalPath(selection.link)) {
+      localFailedRef.current = false;
+      setFailedLocalEpisodeKey(undefined);
+    }
     setSelectedStream(current => {
       const next = typeof selection === 'function' ? selection(current) : selection;
       rememberServer(serverKey, next);
@@ -846,7 +919,7 @@ export const useStream = ({
     if (error && !isPlayingLocal) {
       console.error('Stream fetch error:', error);
       const errorMessage = error?.message || 'No stream found, try again later';
-      ToastAndroid.show(errorMessage, ToastAndroid.SHORT);
+      Toast.show(errorMessage, Toast.SHORT);
     }
   }, [error, isPlayingLocal]);
 
@@ -870,11 +943,11 @@ export const useStream = ({
         setSelectedStream({server: '', link: '', type: ''});
         refetch();
       }
-      ToastAndroid.show(
+      Toast.show(
         choosesSource
           ? 'The downloaded file could not be played. Choose an online source.'
           : 'Download stream could not be played, Trying online servers',
-        ToastAndroid.SHORT,
+        Toast.SHORT,
       );
       return true;
     }
@@ -883,15 +956,15 @@ export const useStream = ({
       if (error && !streamData.length) return false;
       awaitingSourceChoice.current = true;
       setSelectedStream({server: '', link: '', type: ''});
-      ToastAndroid.show('This source could not be played. Choose another source or retry.', ToastAndroid.SHORT);
+      Toast.show('This source could not be played. Choose another source or retry.', Toast.SHORT);
       return true;
     }
     const nextStream = getNextStream(streamData, selectedStream);
     if (nextStream) {
       setSelectedStream(nextStream);
-      ToastAndroid.show(
+      Toast.show(
         'Video could not be played, Trying next server',
-        ToastAndroid.SHORT,
+        Toast.SHORT,
       );
       return true;
     }
@@ -910,11 +983,23 @@ export const useStream = ({
     );
   };
 
+  const requiresServerSelection = choosesSource && !selectedStream.link && !error;
+  // Failed downloads are excluded from automatic fallback and the fallback
+  // online-source dialog, but stay available in the player's server menu.
+  const selectableStreams = useMemo(() => {
+    const downloaded = localPlaceholder?.[0];
+    return downloaded &&
+      !(localFailed && requiresServerSelection) &&
+      !streamData.some(stream => stream.link === downloaded.link)
+      ? [downloaded, ...streamData]
+      : streamData;
+  }, [localFailed, localPlaceholder, requiresServerSelection, streamData]);
+
   return {
-    streamData,
+    streamData: selectableStreams,
     selectedStream,
     setSelectedStream: selectStream,
-    requiresServerSelection: choosesSource && !selectedStream.link && !error,
+    requiresServerSelection,
     /** Releases hidden because nobody shares them; the source list can show them. */
     hiddenStreams: swarm.hidden,
     checkingSwarms: swarm.checking,

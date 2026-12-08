@@ -3,7 +3,7 @@ package com.vega
 import java.io.IOException
 import java.io.InputStream
 
-/** A nonblocking FIFO reader: no writer yet is not EOF, and close never waits on FFmpeg. */
+/** A nonblocking pipe reader: no writer yet is not EOF, and close never waits on FFmpeg. */
 class RemuxPipeInputStream(
     private val readAvailable: (ByteArray, Int, Int) -> Int,
     private val waitForData: () -> Unit,

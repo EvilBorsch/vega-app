@@ -5,11 +5,13 @@ import notifee, {
   EventType,
   AndroidForegroundServiceType,
   AndroidLaunchActivityFlag,
+  AndroidStyle,
   AuthorizationStatus,
 } from '@notifee/react-native';
 import {settingsStorage} from '../storage';
 import * as RNFS from '@dr.pogodin/react-native-fs';
-import RNApkInstaller from '@himanshu8443/react-native-apk-installer';
+import {Platform} from 'react-native';
+const RNApkInstaller = Platform.OS === 'android' ? require('@himanshu8443/react-native-apk-installer').default : null;
 import * as IntentLauncher from 'expo-intent-launcher';
 import * as FileSystem from 'expo-file-system/legacy';
 import type {DownloadSourceType} from '../zustand/downloadsStore';
@@ -61,6 +63,7 @@ class NotificationService {
   private _defaultChannelId = 'default';
   private _downloadChannelId = 'download';
   private _updateChannelId = 'update';
+  private _episodesChannelId = 'episodes';
   private _downloadForegroundId = 'downloadForegroundService';
   private initialized = false;
   private permissionRequest?: Promise<boolean>;
@@ -68,6 +71,7 @@ class NotificationService {
   private readonly notificationOperations = new Map<string, Promise<void>>();
 
   private getAppLaunchPressAction(id = 'default') {
+    if (Platform.OS === 'ios') return {id};
     return {
       id,
       // The app launcher is an activity alias, so Notifee's `default`
@@ -99,6 +103,10 @@ class NotificationService {
   }
 
   private async createDefaultChannels() {
+    if (Platform.OS === 'ios') {
+      await notifee.setNotificationCategories([{id: 'download', actions: [{id: 'pause-download', title: 'Pause', foreground: true}, {id: 'cancel-download', title: 'Cancel', foreground: true}]}, {id: 'download-paused', actions: [{id: 'resume-download', title: 'Resume', foreground: true}, {id: 'cancel-download', title: 'Cancel', foreground: true}]}]);
+      return;
+    }
     // Default channel
     await notifee.createChannel({
       id: this._defaultChannelId,
@@ -120,6 +128,13 @@ class NotificationService {
       name: 'Update Notifications',
       importance: AndroidImportance.DEFAULT,
       description: 'Notifications for app and provider updates',
+    });
+
+    await notifee.createChannel({
+      id: this._episodesChannelId,
+      name: 'Episode Notifications',
+      importance: AndroidImportance.HIGH,
+      description: 'Notifications when new episodes drop for followed shows',
     });
   }
 
@@ -180,12 +195,25 @@ class NotificationService {
     channelId?: string,
   ): Promise<void> {
     await this.ensureInitialized();
+    if (Platform.OS === 'ios') {
+      // Progress stays in-app; posting every progress tick would flood Notification Center.
+      if (options.progress || options.asForegroundService || options.groupSummary) return;
+      const action = options.actions?.find(item => ['pause-download', 'resume-download'].includes(item.pressAction.id));
+      await notifee.displayNotification({id: options.id, title: options.title, body: options.body, data: options.data,
+        ios: {
+          ...(action?.pressAction.id === 'resume-download' && {categoryId: 'download-paused'}),
+          foregroundPresentationOptions: {alert: true, badge: false, sound: false},
+        },
+      });
+      return;
+    }
     const isDownloadNotification = channelId === this._downloadChannelId;
     const notificationColor = isDownloadNotification
       ? options.color || settingsStorage.getPrimaryColor()
       : options.color || '#FFFFFF';
+    const asForegroundService = options.asForegroundService ?? false;
 
-    await notifee.displayNotification({
+    const buildNotificationPayload = (useForegroundService: boolean) => ({
       id: options.id,
       title: options.title,
       body: options.body,
@@ -210,8 +238,8 @@ class NotificationService {
           ? {groupAlertBehavior: options.groupAlertBehavior}
           : {}),
         onlyAlertOnce: options.onlyAlertOnce || false,
-        asForegroundService: options.asForegroundService ?? false,
-        ...(options.asForegroundService
+        asForegroundService: useForegroundService,
+        ...(useForegroundService
           ? {
               foregroundServiceTypes: [
                 AndroidForegroundServiceType.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
@@ -220,6 +248,22 @@ class NotificationService {
           : {}),
       },
     });
+
+    try {
+      await notifee.displayNotification(
+        buildNotificationPayload(asForegroundService),
+      );
+    } catch (error) {
+      if (!asForegroundService) {
+        console.warn('Failed to display notification:', error);
+        return;
+      }
+      try {
+        await notifee.displayNotification(buildNotificationPayload(false));
+      } catch (retryError) {
+        console.warn('Failed to display notification:', retryError);
+      }
+    }
   }
 
   /**
@@ -281,22 +325,38 @@ class NotificationService {
   }
 
   async startForegroundTask(downloadId: string): Promise<void> {
+    if (Platform.OS === 'ios') return;
     this._activeForegroundTasks.add(downloadId);
-    await this.updateDownloadForegroundNotification();
+    try {
+      await this.updateDownloadForegroundNotification();
+    } catch (error) {
+      console.warn('Foreground service unavailable:', error);
+    }
   }
 
   async stopForegroundTask(downloadId: string) {
+    if (Platform.OS === 'ios') return;
     this._activeForegroundTasks.delete(downloadId);
     if (this._activeForegroundTasks.size === 0) {
-      await notifee.stopForegroundService();
+      await this.stopForegroundServiceSafely();
       return;
     }
     await this.updateDownloadForegroundNotification();
   }
 
   async resetDownloadForegroundState(): Promise<void> {
+    if (Platform.OS === 'ios') return;
     this._activeForegroundTasks.clear();
-    await notifee.stopForegroundService();
+    await this.stopForegroundServiceSafely();
+  }
+
+  private async stopForegroundServiceSafely(): Promise<void> {
+    try {
+      await notifee.stopForegroundService();
+    } catch (error) {
+      // Nothing is running, or the service already stopped itself.
+      console.warn('stopForegroundService failed:', error);
+    }
   }
 
   private getDownloadData(
@@ -462,7 +522,8 @@ class NotificationService {
     });
   }
 
-  private async hasUnknownAppSourcesPermission(): Promise<boolean> {
+  async hasUnknownAppSourcesPermission(): Promise<boolean> {
+    if (Platform.OS !== 'android') return false;
     const permission =
       (await RNApkInstaller.haveUnknownAppSourcesPermission()) as unknown;
     if (typeof permission === 'boolean') {
@@ -471,7 +532,8 @@ class NotificationService {
     return typeof permission === 'number' && permission < 26;
   }
 
-  private async requestUnknownAppSourcesPermission(): Promise<boolean> {
+  async requestUnknownAppSourcesPermission(): Promise<boolean> {
+    if (Platform.OS !== 'android') return false;
     const packageName = RNApkInstaller.packageName;
     if (!packageName) {
       throw new Error('Unable to determine the Vega Android package name');
@@ -484,7 +546,8 @@ class NotificationService {
     return this.hasUnknownAppSourcesPermission();
   }
 
-  private async launchApkInstaller(apkPath: string): Promise<void> {
+  async launchApkInstaller(apkPath: string): Promise<void> {
+    if (Platform.OS !== 'android') throw new Error('Install iOS updates through your signing service or TestFlight.');
     const fileUri = apkPath.startsWith('file://')
       ? apkPath
       : `file://${apkPath}`;
@@ -546,6 +609,22 @@ class NotificationService {
       const {openDownloadsScreen} =
         require('../../App') as typeof import('../../App');
       openDownloadsScreen();
+      return;
+    }
+    if (
+      type === EventType.PRESS &&
+      detail.notification?.data?.navigationTarget === 'info'
+    ) {
+      const data = detail.notification?.data;
+      const link = typeof data?.link === 'string' ? data.link : undefined;
+      const provider =
+        typeof data?.provider === 'string' ? data.provider : undefined;
+      const poster = typeof data?.poster === 'string' ? data.poster : undefined;
+      if (link) {
+        const {openInfoScreen} =
+          require('../../App') as typeof import('../../App');
+        openInfoScreen({link, provider, poster, refreshToken: Date.now()});
+      }
       return;
     }
     if (
@@ -625,6 +704,70 @@ class NotificationService {
       title: title,
       body: body,
       progress: progress,
+    });
+  }
+
+  private getEpisodeLargeIcon(poster: unknown): string | undefined {
+    if (typeof poster !== 'string') {
+      return undefined;
+    }
+    const trimmed = poster.trim();
+    if (!/^https?:\/\/[^/\s]+/i.test(trimmed)) {
+      return undefined;
+    }
+    return trimmed;
+  }
+
+  async displayEpisodeNotification({
+    show,
+    newEpisodes,
+  }: {
+    show: {
+      id: string;
+      title: string;
+      link: string;
+      provider: string;
+      poster: string;
+      seasonTitle: string;
+    };
+    newEpisodes: Array<{title: string}>;
+  }): Promise<string> {
+    await this.ensureInitialized();
+    const count = newEpisodes.length;
+    const episodeTitles = newEpisodes.slice(0, 5).map(episode => episode.title.trim() || 'New episode');
+    const additionalCount = count - episodeTitles.length;
+    const displayedTitles = additionalCount > 0 ? [...episodeTitles, `+${additionalCount} more`] : episodeTitles;
+    const title =
+      count === 1
+        ? `New episode: ${show.title}`
+        : `${count} new episodes: ${show.title}`;
+    const body = `${show.seasonTitle} • ${displayedTitles.join(', ')}`;
+    const largeIcon = this.getEpisodeLargeIcon(show.poster);
+
+    if (Platform.OS === 'ios') return notifee.displayNotification({id: `episode:${show.id}`, title, body,
+      data: {navigationTarget: 'info', link: show.link, provider: show.provider, poster: show.poster}, ios: {foregroundPresentationOptions: {alert: true, badge: false, sound: true}}});
+    return notifee.displayNotification({
+      id: `episode:${show.id}`,
+      title,
+      body,
+      data: {
+        navigationTarget: 'info',
+        link: show.link,
+        provider: show.provider,
+        poster: show.poster,
+      },
+      android: {
+        channelId: this._episodesChannelId,
+        smallIcon: 'ic_notification',
+        ...(largeIcon ? {largeIcon} : {}),
+        pressAction: this.getAppLaunchPressAction('default'),
+        autoCancel: true,
+        style: count > 1 ? {
+          type: AndroidStyle.INBOX,
+          lines: displayedTitles,
+          summary: show.seasonTitle,
+        } : undefined,
+      },
     });
   }
 

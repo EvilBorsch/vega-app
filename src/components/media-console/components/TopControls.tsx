@@ -1,16 +1,15 @@
 import type {PlayerControlStyle} from '../../../lib/player/controlStyle';
 import React, {memo} from 'react';
 import {
-  // ImageBackground,
   SafeAreaView,
   StyleSheet,
   View,
   GestureResponderHandlers,
+  type LayoutChangeEvent,
 } from 'react-native';
 import {Volume} from './Volume';
 import {Back} from './Back';
 import {NullControl} from './NullControl';
-// import {styles} from './styles';
 import type {VideoAnimations} from '../types';
 import {Title} from './Title';
 
@@ -18,6 +17,7 @@ interface TopControlProps {
   title: {primary: string; secondary?: string};
   headerStatus?: string;
   headerRightInset?: number;
+  onLayout?: (event: LayoutChangeEvent) => void;
   controlScale?: number;
   controlAppearance?: PlayerControlStyle;
   showControls: boolean;
@@ -37,6 +37,7 @@ export const TopControls = memo(
     title,
     headerStatus,
     headerRightInset = 0,
+    onLayout,
     controlScale = 1,
     controlAppearance,
     showControls,
@@ -77,15 +78,34 @@ export const TopControls = memo(
       <AnimatedView
         pointerEvents={showControls ? 'box-none' : 'none'}
         style={[_styles.top, controlsOpacity, topControl]}>
-        <SafeAreaView style={_styles.topControlGroup}>
-          <View style={[_styles.sideControl, {marginRight: Math.max(0, headerRightInset - 48)}]}>
-            <View collapsable={false} testID="player-title-background" style={[
-              {flexDirection: 'row', alignItems: 'flex-start', flexShrink: 1, maxWidth: '100%'},
-              titleBackground && {
-                borderRadius: 28 * controlScale, overflow: 'hidden', paddingLeft: 12 * controlScale, paddingRight: 28 * controlScale,
-                backgroundColor: `rgba(0,0,0,${controlAppearance.backgroundOpacity})`,
-              },
+        <SafeAreaView onLayout={onLayout} style={_styles.topControlGroup}>
+          <View
+            style={[
+              _styles.sideControl,
+              {marginRight: Math.max(0, headerRightInset - 48)},
             ]}>
+            <View
+              collapsable={false}
+              testID="player-title-background"
+              style={[
+                {
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 10 * controlScale,
+                  flexShrink: 1,
+                  maxWidth: '100%',
+                },
+                titleBackground && {
+                  borderRadius: 28 * controlScale,
+                  overflow: 'hidden',
+                  paddingLeft: 8 * controlScale,
+                  paddingRight: 20 * controlScale,
+                  paddingVertical: 4 * controlScale,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: 'rgba(255,255,255,0.14)',
+                  backgroundColor: `rgba(0,0,0,${controlAppearance.backgroundOpacity})`,
+                },
+              ]}>
               {backControl}
               <Title {...title} status={headerStatus} scale={controlScale} />
             </View>

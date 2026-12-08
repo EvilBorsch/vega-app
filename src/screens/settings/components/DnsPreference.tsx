@@ -11,9 +11,12 @@ import {
   BackHandler,
 } from 'react-native';
 import { settingsStorage } from '../../../lib/storage';
+import ReactNativeHapticFeedback from 'react-native-haptic-feedback';
 import {
   DOH_PROVIDERS,
   DohProviderValue,
+  setExternalPlayerProxyEnabled as syncExternalPlayerProxyNative,
+  setWebViewProxyEnabled as syncWebViewProxyNative,
   syncDohSettings,
 } from '../../../lib/services/dohService';
 import { getWarpStatus, toggleWarp } from '../../../lib/services/warpService';
@@ -27,10 +30,13 @@ import {
 import { useM3Colors } from '../../../theme/M3PaletteContext';
 import AppText from '../../../components/ui/Text';
 import DropdownField from '../../../components/ui/DropdownField';
+import {getSwitchColors} from '../../../components/ui/switchColors';
 import {useTVFocusBorderColor} from '../../../lib/tv/useTVFocusBorderColor';
 import {TVFocusable} from '../../../components/tv';
 import {findNodeHandle} from 'react-native';
 import useTVNavigationStore from '../../../lib/zustand/tvNavigationStore';
+import {isTV} from '../../../lib/tv';
+import {scheduleWhenIdle} from '../../../lib/performance/idleWork';
 
 const DnsPreference = () => {
   const colors = useM3Colors();
@@ -45,6 +51,10 @@ const DnsPreference = () => {
   const [warpHandle, setWarpHandle] = useState<number | null>(null);
   const byeDpiRef = React.useRef<View>(null);
   const [byeDpiHandle, setByeDpiHandle] = useState<number | null>(null);
+  const webViewProxyRef = React.useRef<View>(null);
+  const [webViewProxyHandle, setWebViewProxyHandle] = useState<number | null>(null);
+  const externalPlayerProxyRef = React.useRef<View>(null);
+  const [externalPlayerProxyHandle, setExternalPlayerProxyHandle] = useState<number | null>(null);
 
   const [byeDpiEnabled, setByeDpiEnabledState] = useState<boolean>(
     settingsStorage.isByeDpiEnabled(),
@@ -54,6 +64,11 @@ const DnsPreference = () => {
   const [byeDpiArgs, setByeDpiArgs] = useState(
     settingsStorage.getByeDpiCmdArgs() || DEFAULT_BYEDPI_ARGS,
   );
+  const [webViewProxyEnabled, setWebViewProxyEnabledState] = useState<boolean>(
+    settingsStorage.isWebViewProxyEnabled(),
+  );
+  const [externalPlayerProxyEnabled, setExternalPlayerProxyEnabledState] =
+    useState<boolean>(settingsStorage.isExternalPlayerProxyEnabled());
   const [showArgsEditor, setShowArgsEditor] = useState<boolean>(false);
   const argsInputRef = React.useRef<TextInput>(null);
   const [isArgsInputFocused, setIsArgsInputFocused] = useState<boolean>(false);
@@ -87,16 +102,26 @@ const DnsPreference = () => {
   }, [showArgsEditor, isArgsInputFocused, isCustomUrlFocused]);
 
   useEffect(() => {
-    getWarpStatus()
-      .then(res => {
-        if (res.running && res.port) setWarpPort(res.port);
-      })
-      .catch(() => { });
-    getByeDpiStatus()
-      .then(res => {
-        if (res.running && res.port) setByeDpiPort(res.port);
-      })
-      .catch(() => { });
+    return scheduleWhenIdle(
+      signal => {
+        getWarpStatus()
+          .then(res => {
+            if (!signal.aborted && res.running && res.port) {
+              setWarpPort(res.port);
+            }
+          })
+          .catch(() => {});
+        getByeDpiStatus()
+          .then(res => {
+            if (!signal.aborted && res.running && res.port) {
+              setByeDpiPort(res.port);
+            }
+          })
+          .catch(() => {});
+      },
+      0,
+      true,
+    );
   }, []);
 
   const initialProvider = settingsStorage.isDohEnabled()
@@ -107,6 +132,12 @@ const DnsPreference = () => {
 
   const onToggleWarp = async (value: boolean) => {
     if (isWarpBusy || isByeDpiBusy) return;
+    if (!isTV && settingsStorage.isHapticFeedbackEnabled()) {
+      ReactNativeHapticFeedback.trigger('effectClick', {
+        enableVibrateFallback: true,
+        ignoreAndroidSystemSettings: false,
+      });
+    }
     setIsWarpBusy(true);
     setWarpEnabledState(value);
     if (value) {
@@ -147,6 +178,12 @@ const DnsPreference = () => {
 
   const onToggleByeDpi = async (value: boolean) => {
     if (isByeDpiBusy || isWarpBusy) return;
+    if (!isTV && settingsStorage.isHapticFeedbackEnabled()) {
+      ReactNativeHapticFeedback.trigger('effectClick', {
+        enableVibrateFallback: true,
+        ignoreAndroidSystemSettings: false,
+      });
+    }
     setIsByeDpiBusy(true);
     setByeDpiEnabledState(value);
     if (value) {
@@ -212,6 +249,30 @@ const DnsPreference = () => {
     saveByeDpiArgs(DEFAULT_BYEDPI_ARGS);
   };
 
+  const onToggleWebViewProxy = async (value: boolean) => {
+    if (settingsStorage.isHapticFeedbackEnabled()) {
+      ReactNativeHapticFeedback.trigger('effectTick', {
+        enableVibrateFallback: true,
+        ignoreAndroidSystemSettings: false,
+      });
+    }
+    setWebViewProxyEnabledState(value);
+    settingsStorage.setWebViewProxyEnabled(value);
+    await syncWebViewProxyNative(value).catch(() => {});
+  };
+
+  const onToggleExternalPlayerProxy = async (value: boolean) => {
+    if (settingsStorage.isHapticFeedbackEnabled()) {
+      ReactNativeHapticFeedback.trigger('effectTick', {
+        enableVibrateFallback: true,
+        ignoreAndroidSystemSettings: false,
+      });
+    }
+    setExternalPlayerProxyEnabledState(value);
+    settingsStorage.setExternalPlayerProxyEnabled(value);
+    await syncExternalPlayerProxyNative(value).catch(() => {});
+  };
+
   const selectProvider = async (value: DohProviderValue) => {
     setProvider(value);
     settingsStorage.setDohEnabled(value !== 'off');
@@ -231,17 +292,25 @@ const DnsPreference = () => {
     <View className="p-4">
       {/* Cloudflare WARP Section */}
       <TVFocusable
-        ref={warpRef}
-        onLayout={() => {
-          if (warpRef.current) setWarpHandle(findNodeHandle(warpRef.current));
-        }}
-        onFocus={() => {
-          if (warpRef.current) {
-            const h = findNodeHandle(warpRef.current);
-            if (h) useTVNavigationStore.getState().setActiveScreenFocusHandle(h);
-          }
-        }}
-        nextFocusRight={warpHandle}
+        ref={isTV ? warpRef : undefined}
+        onLayout={
+          isTV
+            ? () => {
+                if (warpRef.current) setWarpHandle(findNodeHandle(warpRef.current));
+              }
+            : undefined
+        }
+        onFocus={
+          isTV
+            ? () => {
+                if (warpRef.current) {
+                  const h = findNodeHandle(warpRef.current);
+                  if (h) useTVNavigationStore.getState().setActiveScreenFocusHandle(h);
+                }
+              }
+            : undefined
+        }
+        nextFocusRight={isTV ? warpHandle : undefined}
         accessibilityRole="switch"
         accessibilityState={{checked: warpEnabled}}
         accessibilityLabel="Cloudflare WARP Mode"
@@ -291,19 +360,16 @@ const DnsPreference = () => {
             </AppText>
           </View>
         </View>
-        <Switch
-          accessibilityLabel="Cloudflare WARP Mode"
-          value={warpEnabled}
-          disabled={true}
-          focusable={false}
-          pointerEvents="none"
-          importantForAccessibility="no"
-          thumbColor={warpEnabled ? colors.onPrimary : colors.outline}
-          trackColor={{
-            false: colors.surfaceContainerHighest,
-            true: colors.primary,
-          }}
-        />
+        <View pointerEvents="none" importantForAccessibility="no-hide-descendants">
+          <Switch
+            accessibilityLabel="Cloudflare WARP Mode"
+            value={warpEnabled}
+            disabled={isTV}
+            focusable={false}
+            importantForAccessibility="no"
+            {...getSwitchColors(colors, warpEnabled)}
+          />
+        </View>
       </TVFocusable>
 
       {/* Divider */}
@@ -318,17 +384,25 @@ const DnsPreference = () => {
       {/* ByeDPI Section */}
       <View className="mb-4">
         <TVFocusable
-          ref={byeDpiRef}
-          onLayout={() => {
-            if (byeDpiRef.current) setByeDpiHandle(findNodeHandle(byeDpiRef.current));
-          }}
-          onFocus={() => {
-            if (byeDpiRef.current) {
-              const h = findNodeHandle(byeDpiRef.current);
-              if (h) useTVNavigationStore.getState().setActiveScreenFocusHandle(h);
-            }
-          }}
-          nextFocusRight={byeDpiHandle}
+          ref={isTV ? byeDpiRef : undefined}
+          onLayout={
+            isTV
+              ? () => {
+                  if (byeDpiRef.current) setByeDpiHandle(findNodeHandle(byeDpiRef.current));
+                }
+              : undefined
+          }
+          onFocus={
+            isTV
+              ? () => {
+                  if (byeDpiRef.current) {
+                    const h = findNodeHandle(byeDpiRef.current);
+                    if (h) useTVNavigationStore.getState().setActiveScreenFocusHandle(h);
+                  }
+                }
+              : undefined
+          }
+          nextFocusRight={isTV ? byeDpiHandle : undefined}
           accessibilityRole="switch"
           accessibilityState={{checked: byeDpiEnabled}}
           accessibilityLabel="ByeDPI Anti-DPI Mode"
@@ -377,19 +451,16 @@ const DnsPreference = () => {
               </AppText>
             </View>
           </View>
-          <Switch
-            accessibilityLabel="ByeDPI Anti-DPI Mode"
-            value={byeDpiEnabled}
-            disabled={true}
-            focusable={false}
-            pointerEvents="none"
-            importantForAccessibility="no"
-            thumbColor={byeDpiEnabled ? colors.onPrimary : colors.outline}
-            trackColor={{
-              false: colors.surfaceContainerHighest,
-              true: colors.primary,
-            }}
-          />
+          <View pointerEvents="none" importantForAccessibility="no-hide-descendants">
+            <Switch
+              accessibilityLabel="ByeDPI Anti-DPI Mode"
+              value={byeDpiEnabled}
+              disabled={isTV}
+              focusable={false}
+              importantForAccessibility="no"
+              {...getSwitchColors(colors, byeDpiEnabled)}
+            />
+          </View>
         </TVFocusable>
 
         {/* Optional Args Editor Toggle & Config */}
@@ -642,8 +713,122 @@ const DnsPreference = () => {
           </View>
         ) : null}
       </View>
+
+      {/* Divider */}
+      <View
+        style={{
+          borderBottomColor: colors.outlineVariant,
+          borderBottomWidth: 1,
+          marginVertical: 16,
+        }}
+      />
+
+      {/* WebView & External Player Proxy Toggles */}
+      {[
+        {
+          key: 'webview-proxy',
+          ref: webViewProxyRef,
+          handle: webViewProxyHandle,
+          setHandle: setWebViewProxyHandle,
+          value: webViewProxyEnabled,
+          onToggle: onToggleWebViewProxy,
+          icon: 'web' as const,
+          label: 'WebView Proxy',
+          description: 'Route in-app WebView traffic through DoH, WARP, or ByeDPI',
+        },
+        {
+          key: 'external-player-proxy',
+          ref: externalPlayerProxyRef,
+          handle: externalPlayerProxyHandle,
+          setHandle: setExternalPlayerProxyHandle,
+          value: externalPlayerProxyEnabled,
+          onToggle: onToggleExternalPlayerProxy,
+          icon: 'play-network-outline' as const,
+          label: 'External Player Proxy',
+          description: 'Relay external player streams through DoH, WARP, or ByeDPI',
+        },
+      ].map((item, index) => (
+        <React.Fragment key={item.key}>
+          {index > 0 ? (
+            <View
+              style={{
+                borderBottomColor: colors.outlineVariant,
+                borderBottomWidth: 1,
+                marginVertical: 16,
+              }}
+            />
+          ) : null}
+          <TVFocusable
+            ref={isTV ? item.ref : undefined}
+            onLayout={
+              isTV
+                ? () => {
+                    if (item.ref.current) {
+                      item.setHandle(findNodeHandle(item.ref.current));
+                    }
+                  }
+                : undefined
+            }
+            onFocus={
+              isTV
+                ? () => {
+                    if (item.ref.current) {
+                      const h = findNodeHandle(item.ref.current);
+                      if (h) useTVNavigationStore.getState().setActiveScreenFocusHandle(h);
+                    }
+                  }
+                : undefined
+            }
+            nextFocusRight={isTV ? item.handle : undefined}
+            accessibilityRole="switch"
+            accessibilityState={{checked: item.value}}
+            accessibilityLabel={item.label}
+            onPress={() => item.onToggle(!item.value)}
+            focusScale={1.02}
+            borderRadius={16}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: 8,
+              borderRadius: 16,
+            }}>
+            <View className="mr-3 flex-1 flex-row items-center">
+              <View
+                className="mr-4 h-10 w-10 items-center justify-center rounded-full"
+                style={{backgroundColor: colors.secondaryContainer}}>
+                <MaterialCommunityIcons
+                  name={item.icon}
+                  size={21}
+                  color={colors.onSecondaryContainer}
+                />
+              </View>
+              <View className="flex-1">
+                <AppText role="bodyLarge" className="text-m3-on-surface">
+                  {item.label}
+                </AppText>
+                <AppText
+                  role="bodySmall"
+                  className="mt-0.5 text-m3-on-surface-variant">
+                  {item.description}
+                </AppText>
+              </View>
+            </View>
+            <View pointerEvents="none" importantForAccessibility="no-hide-descendants">
+              <Switch
+                accessibilityLabel={item.label}
+                value={item.value}
+                disabled={isTV}
+                focusable={false}
+                importantForAccessibility="no"
+                {...getSwitchColors(colors, item.value)}
+              />
+            </View>
+          </TVFocusable>
+        </React.Fragment>
+      ))}
     </View>
   );
 };
 
-export default DnsPreference;
+export default React.memo(DnsPreference);

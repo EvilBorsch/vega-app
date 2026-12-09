@@ -45,7 +45,7 @@ class DohOkHttpFactory(private val cacheDir: File) : OkHttpClientFactory {
     }
 
     @Volatile
-    var enabled: Boolean = true
+    var enabled: Boolean = false
 
     @Volatile
     var currentProvider: DohProvider = DohProvider.CLOUDFLARE
@@ -60,10 +60,10 @@ class DohOkHttpFactory(private val cacheDir: File) : OkHttpClientFactory {
     var byeDpiProxyPort: Int? = null
 
     @Volatile
-    var webViewProxyEnabled: Boolean = true
+    var webViewProxyEnabled: Boolean = false
 
     @Volatile
-    var externalPlayerProxyEnabled: Boolean = true
+    var externalPlayerProxyEnabled: Boolean = false
 
     // Every client made here (network module, Fresco images, downloads) shares one pool, so
     // turning WARP or ByeDPI on or off can drop all open connections. Otherwise a client keeps
@@ -214,7 +214,10 @@ class ByeDpiSocket : Socket() {
         val hostAddress = inetEndpoint?.address
         val hostName = inetEndpoint?.hostString?.lowercase()
         val isLocal = hostName == "127.0.0.1" || hostName == "localhost" ||
-                hostAddress?.isLoopbackAddress == true
+                hostAddress?.isLoopbackAddress == true ||
+                hostAddress?.isSiteLocalAddress == true ||
+                hostAddress?.isLinkLocalAddress == true ||
+                hostAddress?.isAnyLocalAddress == true
 
         if (byeDpiPort == null || byeDpiPort <= 0 || isLocal || inetEndpoint == null) {
             super.connect(endpoint, timeout)

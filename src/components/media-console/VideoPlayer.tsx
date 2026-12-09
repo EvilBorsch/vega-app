@@ -94,6 +94,7 @@ const AnimatedVideoPlayer = (
     onPlay,
     onLoad,
     onLoadStart,
+    onIdle,
     onProgress,
     controlTimeoutDelay = 15000,
     tapAnywhereToPause = false,
@@ -151,6 +152,8 @@ const AnimatedVideoPlayer = (
   const lastManualToggleRef = useRef(0);
   const bufferingRef = useRef(false);
   const loadingRef = useRef(true);
+  const idleRef = useRef(false);
+  const lastTransientStateTimeRef = useRef(0);
   const playbackSuspendedRef = useRef(playbackSuspended);
   playbackSuspendedRef.current = playbackSuspended;
   const lastSeekTimeRef = useRef(0);
@@ -363,6 +366,7 @@ const AnimatedVideoPlayer = (
 
   const _onEnd = useCallback(() => {
     endedRef.current = true;
+    clearPendingRatePause();
     if (currentTimeRef.current < durationRef.current) {
       setCurrentTime(durationRef.current);
       setPaused(!props.repeat);
@@ -375,13 +379,24 @@ const AnimatedVideoPlayer = (
     if (typeof onEnd === 'function') {
       onEnd();
     }
-  }, [props.repeat, showOnEnd, onEnd]);
+  }, [props.repeat, showOnEnd, onEnd, clearPendingRatePause]);
 
   const _onError = useCallback(() => {
+    clearPendingRatePause();
     setError(true);
     loadingRef.current = false;
+    idleRef.current = false;
     setLoading(false);
-  }, []);
+  }, [clearPendingRatePause]);
+
+  const _onIdle = useCallback(() => {
+    idleRef.current = true;
+    lastTransientStateTimeRef.current = Date.now();
+    clearPendingRatePause();
+    if (typeof onIdle === 'function') {
+      onIdle();
+    }
+  }, [clearPendingRatePause, onIdle]);
 
   const _onLoadStart = useCallback(
     (e: OnLoadStartData) => {
@@ -392,7 +407,9 @@ const AnimatedVideoPlayer = (
       setSeeking(false);
       clearPendingRatePause();
       loadingRef.current = true;
+      idleRef.current = false;
       bufferingRef.current = false;
+      lastTransientStateTimeRef.current = Date.now();
       setLoading(true);
 
       if (typeof onLoadStart === 'function') {
@@ -411,7 +428,10 @@ const AnimatedVideoPlayer = (
       const next = playbackTimeline(data as LiveTimelineEvent, data.duration);
       timelineRef.current = next;
       setTimeline(next);
+      clearPendingRatePause();
       loadingRef.current = false;
+      idleRef.current = false;
+      lastTransientStateTimeRef.current = Date.now();
       setLoading(false);
 
       if (showControlsRef.current) {
@@ -422,7 +442,7 @@ const AnimatedVideoPlayer = (
         onLoad(data);
       }
     },
-    [setControlTimeout, onLoad],
+    [setControlTimeout, onLoad, clearPendingRatePause],
   );
 
   const _onProgress = useCallback(
@@ -432,6 +452,10 @@ const AnimatedVideoPlayer = (
       setTimeline(previous => previous.isLive === next.isLive && previous.canSeek === next.canSeek && previous.duration === next.duration && previous.liveEdge === next.liveEdge ? previous : next);
       if (next.isLive) setDuration(next.duration);
       loadingRef.current = false;
+      idleRef.current = false;
+      if (data.currentTime > currentTimeRef.current) {
+        clearPendingRatePause();
+      }
       setLoading(false);
       if (!seekingRef.current && !buffering) {
         const newCurrentTime = data.currentTime;
@@ -460,7 +484,7 @@ const AnimatedVideoPlayer = (
         }
       }
     },
-    [buffering, onProgress, duration, seekerWidth],
+    [buffering, onProgress, duration, seekerWidth, clearPendingRatePause],
   );
 
   const _onScreenTouch = useCallback(() => {
@@ -504,31 +528,39 @@ const AnimatedVideoPlayer = (
       }
       if (playBack.playbackRate > 0) {
         clearPendingRatePause();
+        idleRef.current = false;
         setPaused(prev => (!prev ? prev : false));
         return;
       }
       if (playBack.playbackRate === 0) {
+        const now = Date.now();
         if (
           bufferingRef.current ||
           loadingRef.current ||
-          Date.now() - lastSeekTimeRef.current < 800
+          idleRef.current ||
+          now - lastSeekTimeRef.current < 800 ||
+          now - lastTransientStateTimeRef.current < 500
         ) {
           clearPendingRatePause();
           return;
         }
-        // Android ExoPlayer emits playbackRate=0 right before onBuffer(true)
-        // in the same onEvents() pass on buffer/seek. Defer external-pause sync
-        // briefly so buffering/seek cancels it before writing paused=true back.
+        // Android ExoPlayer emits playbackRate=0 right before onBuffer(true),
+        // onIdle(), or onLoadStart() in the same onEvents() pass on buffer/seek/
+        // reload. Defer external-pause sync briefly so transient state events
+        // cancel it before writing paused=true back.
         clearPendingRatePause();
         pendingRatePauseRef.current = setTimeout(() => {
           pendingRatePauseRef.current = null;
+          const settledAt = Date.now();
           if (
             seekingRef.current ||
             bufferingRef.current ||
             loadingRef.current ||
+            idleRef.current ||
             playbackSuspendedRef.current ||
-            Date.now() - lastManualToggleRef.current < 600 ||
-            Date.now() - lastSeekTimeRef.current < 800
+            settledAt - lastManualToggleRef.current < 600 ||
+            settledAt - lastSeekTimeRef.current < 800 ||
+            settledAt - lastTransientStateTimeRef.current < 500
           ) {
             return;
           }
@@ -549,6 +581,7 @@ const AnimatedVideoPlayer = (
       onExitFullscreen,
       onShowControls,
       onHideControls,
+      onIdle: _onIdle,
       onLoadStart: _onLoadStart,
       onProgress: _onProgress,
       onSeek: _onSeek,
@@ -568,6 +601,7 @@ const AnimatedVideoPlayer = (
       onExitFullscreen,
       onShowControls,
       onHideControls,
+      _onIdle,
       _onLoadStart,
       _onProgress,
       _onSeek,
@@ -701,8 +735,11 @@ const AnimatedVideoPlayer = (
   }, [isFullscreen]);
 
   useEffect(() => {
+    if (!paused) {
+      clearPendingRatePause();
+    }
     setPaused(paused);
-  }, [paused]);
+  }, [paused, clearPendingRatePause]);
 
   useEffect(() => {
     if (seeking) {
@@ -931,9 +968,8 @@ const AnimatedVideoPlayer = (
   const onBuffer = useCallback(
     (e: {isBuffering: boolean}) => {
       bufferingRef.current = e.isBuffering;
-      if (e.isBuffering) {
-        clearPendingRatePause();
-      }
+      lastTransientStateTimeRef.current = Date.now();
+      clearPendingRatePause();
       setBuffering(e.isBuffering);
       onBufferingChange?.(e.isBuffering);
     },
@@ -1033,7 +1069,9 @@ const AnimatedVideoPlayer = (
       prevSourceUri.current = sourceUri;
       clearPendingRatePause();
       loadingRef.current = true;
+      idleRef.current = false;
       bufferingRef.current = false;
+      lastTransientStateTimeRef.current = Date.now();
       setBuffering(false);
       setLoading(true);
       setSeekerFillWidth(0);

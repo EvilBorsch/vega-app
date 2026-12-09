@@ -1,11 +1,24 @@
+diff --git a/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCDiscoveryManager.java b/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCDiscoveryManager.java
+index aa910d5..aef4878 100644
+--- a/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCDiscoveryManager.java
++++ b/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCDiscoveryManager.java
+@@ -167,7 +167,7 @@ public class RNGCDiscoveryManager
+       if (device == null) continue;
+       if (extras == null) continue;
+       if (routeInfo.isDefault()) continue;
+-      if (routeInfo.getDescription().equals("Google Cast Multizone Member")) continue;
++      if ("Google Cast Multizone Member".equals(routeInfo.getDescription())) continue;
+       if (routeInfo.getPlaybackType() != MediaRouter.RouteInfo.PLAYBACK_TYPE_REMOTE) continue;
+       if (extras.getString("com.google.android.gms.cast.EXTRA_SESSION_ID") != null) continue;
+ 
 diff --git a/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/types/RNGCMediaStatus.java b/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/types/RNGCMediaStatus.java
 index 0c5732c..dca7b0e 100644
 --- a/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/types/RNGCMediaStatus.java
 +++ b/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/types/RNGCMediaStatus.java
 @@ -76,6 +76,8 @@ public class RNGCMediaStatus {
-
+ 
      json.putDouble("volume", status.getStreamVolume());
-
+ 
 +    json.putDouble("supportedMediaCommands", (double) status.getSupportedMediaCommands());
 +
      return json;

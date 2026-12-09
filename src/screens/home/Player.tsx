@@ -357,6 +357,18 @@ const getQualityIconName = (
 // URL of the phone's torrent stream server, which only listens on loopback.
 const TORRENT_STREAM_URL = /^http:\/\/127\.0\.0\.1:\d+\/stream\//i;
 
+const isTorrentDownloadComplete = (
+  stats: StreamTorrentStats | null | undefined,
+): boolean =>
+  Boolean(
+    stats &&
+      (stats.state === 'seeding' ||
+        stats.state === 'finished' ||
+        ((stats.progress || 0) >= 0.9999 &&
+          (stats.totalWanted || 0) > 0 &&
+          (stats.totalDone || 0) >= (stats.totalWanted || 0))),
+  );
+
 const isCastableStreamUrl = (streamUrl: string, streamType?: string) => {
   // The delivery server relays the torrent stream to the receiver.
   if (TORRENT_STREAM_URL.test(streamUrl)) {
@@ -1821,6 +1833,7 @@ const Player = ({route}: Props): React.JSX.Element => {
 
   const torrentHeaderStatus =
     selectedStream?.type === 'torrent' && !streamLoading &&
+    !isTorrentDownloadComplete(torrentStats) &&
     torrentState !== 'seeding' && torrentState !== 'finished'
       ? torrentState === 'Fetching Metadata...'
         ? 'Fetching Metadata'
@@ -1852,18 +1865,28 @@ const Player = ({route}: Props): React.JSX.Element => {
     const pollStats = (infoHash: string) => {
       if (progressIntervalRef.current) {
         clearInterval(progressIntervalRef.current);
+        progressIntervalRef.current = null;
       }
-      progressIntervalRef.current = setInterval(async () => {
+      let stopped = false;
+      const intervalId = setInterval(async () => {
+        if (stopped) return;
         try {
           const stats: StreamTorrentStats = await torrentManager.getStats(infoHash);
-          if (isMounted) {
-            setTorrentStats(stats);
-            setTorrentState(stats.state || '');
-            setTorrentDownloaded((stats.totalDone || 0) / 1024 / 1024);
-            setTorrentDownloadSpeed(stats.downloadRate || 0);
+          if (!isMounted || stopped) return;
+          setTorrentStats(stats);
+          setTorrentState(stats.state || '');
+          setTorrentDownloaded((stats.totalDone || 0) / 1024 / 1024);
+          setTorrentDownloadSpeed(stats.downloadRate || 0);
+          if (isTorrentDownloadComplete(stats)) {
+            stopped = true;
+            clearInterval(intervalId);
+            if (progressIntervalRef.current === intervalId) {
+              progressIntervalRef.current = null;
+            }
           }
         } catch {}
       }, 1000);
+      progressIntervalRef.current = intervalId;
     };
 
     // A failed start is retried automatically (as re-opening the source did),
@@ -2019,7 +2042,15 @@ const Player = ({route}: Props): React.JSX.Element => {
   // video still has not started, add the torrent again, then say why it failed.
   useEffect(() => {
     // Getting torrent info has its own 30 s limit in addTorrent.
-    if (!torrentStats?.hasMetadata || torrentFailure || videoReady || !isTorrentStream(selectedStream)) return;
+    if (
+      !torrentStats?.hasMetadata ||
+      isTorrentDownloadComplete(torrentStats) ||
+      torrentFailure ||
+      videoReady ||
+      !isTorrentStream(selectedStream)
+    ) {
+      return;
+    }
     const retries = torrentRetriesRef.current;
     const stalledSeconds = Math.round((torrentStats.stalledMs || 0) / 1000);
     if (shouldRestartStalledTorrent(torrentStats, videoReady, retries.restarts)) {
@@ -2065,11 +2096,14 @@ const Player = ({route}: Props): React.JSX.Element => {
   // What a torrent is doing while the video is not playing yet or buffers.
   const torrentStatus = useMemo(() => {
     if (!isTorrentStream(selectedStream) || !torrentStartedAt) return null;
+    if (videoReady && isTorrentDownloadComplete(torrentStats)) return null;
     const stage = !torrentStats?.hasMetadata ? 'metadata' : videoReady ? 'buffering' : 'starting';
     return describeTorrentStatus(torrentStats, stage, Date.now() - torrentStartedAt);
   }, [selectedStream, torrentStartedAt, torrentStats, videoReady]);
   const playbackStalled =
-    videoReady && (torrentStats?.stalledMs || 0) >= PLAYBACK_STALL_PROMPT_MS;
+    videoReady &&
+    !isTorrentDownloadComplete(torrentStats) &&
+    (torrentStats?.stalledMs || 0) >= PLAYBACK_STALL_PROMPT_MS;
 
   const selectedPlayerQuality = useMemo(() => {
     const quality = getPlaybackQuality(videoTracks, loadedVideoSize, selectedStream?.quality);
@@ -3469,6 +3503,132 @@ const Player = ({route}: Props): React.JSX.Element => {
     ],
   );
 
+  const streamUri =
+    (isTorrentStream(selectedStream)
+      ? processedStreamUrl
+      : selectedStream.link) || '';
+  const isLocalPlaybackSource =
+    isLocalOrDownloadedStream || isLocalPath(streamUri);
+  const localPlaybackLoaded = loadedLocalEpisodeKey === activeEpisodeKey;
+  const savedSubtitlesKey = useMemo(
+    () => savedSubtitles.map(sub => `${sub.id}:${sub.uri}`).join('|'),
+    [savedSubtitles],
+  );
+  const stableLocalTextTracksRef = useRef<{
+    streamUri: string;
+    savedKey: string;
+    tracks: any[];
+  }>({streamUri: '', savedKey: '', tracks: []});
+  const playerTextTracks = useMemo(() => {
+    if (!isLocalPlaybackSource) {
+      stableLocalTextTracksRef.current = {
+        streamUri,
+        savedKey: savedSubtitlesKey,
+        tracks: externalSubs,
+      };
+      return externalSubs;
+    }
+    const localOnlySubs = externalSubs.filter(
+      (sub: any) =>
+        Boolean(sub?.savedSubtitleId) ||
+        (typeof sub?.uri === 'string' && isLocalPath(sub.uri)),
+    );
+    const prev = stableLocalTextTracksRef.current;
+    // Keep source.textTracks referentially stable while a local downloaded file
+    // is actively playing so background online refreshes never reload ExoPlayer.
+    if (
+      localPlaybackLoaded &&
+      prev.streamUri === streamUri &&
+      prev.savedKey === savedSubtitlesKey
+    ) {
+      return prev.tracks;
+    }
+    const prevKey = prev.tracks.map((s: any) => s?.uri || '').join('|');
+    const nextKey = localOnlySubs.map((s: any) => s?.uri || '').join('|');
+    const nextTracks =
+      prev.streamUri === streamUri && prevKey === nextKey
+        ? prev.tracks
+        : localOnlySubs;
+    stableLocalTextTracksRef.current = {
+      streamUri,
+      savedKey: savedSubtitlesKey,
+      tracks: nextTracks,
+    };
+    return nextTracks;
+  }, [
+    externalSubs,
+    isLocalPlaybackSource,
+    localPlaybackLoaded,
+    savedSubtitlesKey,
+    streamUri,
+  ]);
+
+  // Keep source object identity strictly tied to media source inputs so UI
+  // toggles (controls, settings, tracks, pause, etc.) never pass a new source.
+  const videoSource = useMemo(
+    () => ({
+      textTracks: playerTextTracks,
+      uri: streamUri,
+      startPosition: torrentStartMs ?? reloadStartMs,
+      bufferConfig: isLocalPlaybackSource
+        ? {
+            minBufferMs: 10000,
+            maxBufferMs: 30000,
+            bufferForPlaybackMs: 1000,
+            bufferForPlaybackAfterRebufferMs: 2000,
+            backBufferDurationMs: 0,
+            maxHeapAllocationPercent: 0.18,
+            minBufferMemoryReservePercent: 0.08,
+            minBackBufferMemoryReservePercent: 0.15,
+            cacheSizeMB: 0,
+          }
+        : {
+            // Sizes decide how much is buffered (patched native load control);
+            // the long time limits only stop low-bitrate video buffering forever.
+            minBufferMs: 8000,
+            maxBufferMs: 10 * 60 * 1000,
+            bufferForPlaybackMs: 1500,
+            bufferForPlaybackAfterRebufferMs: 3000,
+            backBufferDurationMs: backBufferMB > 0 ? 10 * 60 * 1000 : 0,
+            forwardBufferMB,
+            backBufferMB,
+            maxHeapAllocationPercent: 0.18,
+            minBufferMemoryReservePercent: 0.1,
+            minBackBufferMemoryReservePercent: 0.25,
+            cacheSizeMB: 0,
+          },
+      shouldCache: !selectedStream?.drm,
+      ...(selectedStream?.type === 'm3u8' && {type: 'm3u8'}),
+      ...(selectedStream?.type === 'mpd' && {type: 'mpd'}),
+      ...(Platform.OS === 'ios' &&
+        selectedStream?.type && {type: selectedStream.type}),
+      headers: selectedStream?.headers,
+      drm: getStreamDrm(selectedStream?.drm),
+      metadata: {
+        title: route.params?.primaryTitle,
+        subtitle: activeEpisode?.title,
+        artist: activeEpisode?.title,
+        description: activeEpisode?.title,
+        imageUri: route.params?.poster?.poster,
+      },
+    }),
+    [
+      playerTextTracks,
+      streamUri,
+      torrentStartMs,
+      reloadStartMs,
+      isLocalPlaybackSource,
+      forwardBufferMB,
+      backBufferMB,
+      selectedStream?.type,
+      selectedStream?.headers,
+      selectedStream?.drm,
+      route.params?.primaryTitle,
+      activeEpisode?.title,
+      route.params?.poster?.poster,
+    ],
+  );
+
   // Memoized video player props
   const videoPlayerProps = useMemo(
     () => ({
@@ -3479,42 +3639,7 @@ const Player = ({route}: Props): React.JSX.Element => {
       showOnStart: showControls,
       // TV visibility and its idle timer are owned by usePlayerTVControls.
       alwaysShowControls: isTV,
-      source: {
-        textTracks: externalSubs,
-        uri:
-          (isTorrentStream(selectedStream)
-            ? processedStreamUrl
-            : selectedStream.link) || '',
-        startPosition: torrentStartMs ?? reloadStartMs,
-        bufferConfig: {
-          // Sizes decide how much is buffered (patched native load control);
-          // the long time limits only stop low-bitrate video buffering forever.
-          minBufferMs: 8000,
-          maxBufferMs: 10 * 60 * 1000,
-          bufferForPlaybackMs: 1500,
-          bufferForPlaybackAfterRebufferMs: 3000,
-          backBufferDurationMs: backBufferMB > 0 ? 10 * 60 * 1000 : 0,
-          forwardBufferMB,
-          backBufferMB,
-          maxHeapAllocationPercent: 0.18,
-          minBufferMemoryReservePercent: 0.2,
-          minBackBufferMemoryReservePercent: 0.25,
-          cacheSizeMB: 0,
-        },
-        shouldCache: !selectedStream?.drm,
-        ...(selectedStream?.type === 'm3u8' && {type: 'm3u8'}),
-        ...(selectedStream?.type === 'mpd' && {type: 'mpd'}),
-        ...(Platform.OS === 'ios' && selectedStream?.type && {type: selectedStream.type}),
-        headers: selectedStream?.headers,
-        drm: getStreamDrm(selectedStream?.drm),
-        metadata: {
-          title: route.params?.primaryTitle,
-          subtitle: activeEpisode?.title,
-          artist: activeEpisode?.title,
-          description: activeEpisode?.title,
-          imageUri: route.params?.poster?.poster,
-        },
-      },
+      source: videoSource,
       onProgress: handleProgressWithTime,
       skips: combinedSkips,
       onLoad: handleVideoLoadCallback,
@@ -3573,11 +3698,8 @@ const Player = ({route}: Props): React.JSX.Element => {
       showSettings,
       showEpisodeSidebar,
       showPlaybackDetailsModal,
-      externalSubs,
-      selectedStream.link,
-      selectedStream.type,
-      selectedStream.headers,
-      selectedStream.drm,
+      videoSource,
+      route.params?.primaryTitle,
       activeEpisode?.title,
       handleProgressWithTime,
       combinedSkips,
@@ -3603,15 +3725,10 @@ const Player = ({route}: Props): React.JSX.Element => {
       handleSeekSnap,
       handleVideoEnd,
       handleVideoSeek,
-      processedStreamUrl,
-      torrentStartMs,
-      reloadStartMs,
       enableSwipeGesture,
       hideSeekButtons,
       showControls,
       useSharedControlAnimations,
-      forwardBufferMB,
-      backBufferMB,
     ],
   );
 

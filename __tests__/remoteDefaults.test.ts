@@ -100,7 +100,13 @@ describe('remoteDefaults', () => {
           '"__proto__":{"polluted":true},' +
           `"${SettingsKeys.TELEMETRY_OPT_IN}":true,` +
           `"${SettingsKeys.VERIFICATION_WINDOWS}":"allow",` +
+          `"${SettingsKeys.BYEDPI_ENABLED}":true,` +
           `"${SettingsKeys.BYEDPI_CMD_ARGS}":"--dns 1.1.1.1",` +
+          `"${SettingsKeys.DOH_ENABLED}":true,` +
+          `"${SettingsKeys.DOH_PROVIDER}":"google",` +
+          `"${SettingsKeys.WARP_ENABLED}":true,` +
+          `"${SettingsKeys.WEBVIEW_PROXY_ENABLED}":true,` +
+          `"${SettingsKeys.EXTERNAL_PLAYER_PROXY_ENABLED}":true,` +
           `"${SettingsKeys.TMDB_API_KEY}":"key",` +
           `"${SettingsKeys.DOWNLOAD_LOCATION}":"/sdcard/x",` +
           `"${SettingsKeys.PROVIDER_ORDER}":"a,b",` +

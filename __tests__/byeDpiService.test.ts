@@ -70,8 +70,8 @@ describe('ByeDPI service & storage', () => {
     jest.clearAllMocks();
   });
 
-  it('defaults byedpi to enabled', () => {
-    expect(settingsStorage.isByeDpiEnabled()).toBe(true);
+  it('defaults byedpi to disabled', () => {
+    expect(settingsStorage.isByeDpiEnabled()).toBe(false);
   });
 
   it('toggles byedpi storage value', () => {

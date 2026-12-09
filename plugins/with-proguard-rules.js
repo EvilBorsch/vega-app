@@ -19,6 +19,10 @@ const WEBRTC_RULES = `
 # Optional AV1 JNI stub in the WebRTC data-channel dependency
 -dontwarn org.webrtc.Dav1dDecoder$Natives
 `;
+const GOOGLE_CAST_RULES = `
+# Keep Google Cast OptionsProvider (instantiated via reflection from AndroidManifest)
+-keep class com.reactnative.googlecast.GoogleCastOptionsProvider { public <init>(); public *; }
+`;
 
 module.exports = function withProguardRules(config) {
   return withDangerousMod(config, [
@@ -44,6 +48,9 @@ module.exports = function withProguardRules(config) {
         }
         if (!content.includes('-dontwarn org.webrtc.Dav1dDecoder$Natives')) {
           content += WEBRTC_RULES;
+        }
+        if (!content.includes('com.reactnative.googlecast.GoogleCastOptionsProvider')) {
+          content += GOOGLE_CAST_RULES;
         }
         fs.writeFileSync(proguardRulesFile, content, 'utf8');
       }

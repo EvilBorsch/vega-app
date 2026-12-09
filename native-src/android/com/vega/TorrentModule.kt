@@ -247,7 +247,9 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
         streamServer?.let { return it }
         val server = TorrentStreamServer()
         server.sessionManager = ensureSession()
-        server.start()
+        // Use a 60s socket read timeout instead of NanoHTTPD's 5s default so keep-alive
+        // connections stay alive across pauses and buffering without dropping every 5s.
+        server.start(60_000, false)
         streamServer = server
         VegaLog.d(TAG, "Stream server started on port ${server.listeningPort}")
         return server
@@ -337,6 +339,7 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                 val sm = ensureSession()
                 val server = ensureServer()
                 val downloadDir = outputFolder ?: streamCacheDir().absolutePath
+                val isStreaming = outputFolder == null
                 File(downloadDir).mkdirs()
 
                 if (expectedHash != null) {
@@ -364,6 +367,9 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
 
                 if (existing != null && existing.isValid) {
                     takeControl(existing)
+                    if (isStreaming) {
+                        try { existing.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD) } catch (_: Exception) {}
+                    }
                     // A swarm test let only the first megabytes download; the player
                     // needs the whole file (prepareVideoFile picks the episode).
                     if (expectedHash != null && expectedHash in claimed) {
@@ -537,6 +543,9 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                 try {
                     torrentHandles[finalHashHex] = th
                     torrentSavePaths[finalHashHex] = downloadDir
+                    if (isStreaming) {
+                        try { th.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD) } catch (_: Exception) {}
+                    }
                     if (th.status().hasMetadata()) {
                         if (fileName != null) {
                             try {
@@ -741,7 +750,9 @@ class TorrentModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                 val startupEndOffset = fileOffset + startupBytes - 1L
                 val startupEndPiece = (startupEndOffset / pieceLength).toInt()
 
-                th.unsetFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                // Download the read-ahead window in playback order instead of rarest-first,
+                // while keeping piece deadlines for the immediate playback head.
+                th.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
                 // The video file stays at normal priority: a file set to IGNORE has its
                 // pieces stored in libtorrent's part file, not the real file the stream
                 // server reads. Full download also skips the other files; limited download

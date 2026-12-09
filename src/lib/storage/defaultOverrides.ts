@@ -16,12 +16,18 @@ const ALLOWED_KEYS = new Set<string>([
   ...EXTRA_ALLOWED_SETTINGS,
 ]);
 const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-// Never defaultable from the CDN: consent, command args, URLs, keys, device paths, user data, launcher aliases, array-serialized lists.
+// Never defaultable from the CDN: consent, network/proxy toggles, command args, URLs, keys, device paths, user data, launcher aliases, array-serialized lists.
 const BLOCKED_SETTINGS = new Set<string>([
   SettingsKeys.TELEMETRY_OPT_IN,
   SettingsKeys.VERIFICATION_WINDOWS,
+  SettingsKeys.BYEDPI_ENABLED,
   SettingsKeys.BYEDPI_CMD_ARGS,
+  SettingsKeys.DOH_ENABLED,
+  SettingsKeys.DOH_PROVIDER,
   SettingsKeys.DOH_CUSTOM_URL,
+  SettingsKeys.WARP_ENABLED,
+  SettingsKeys.WEBVIEW_PROXY_ENABLED,
+  SettingsKeys.EXTERNAL_PLAYER_PROXY_ENABLED,
   SettingsKeys.TMDB_API_KEY,
   SettingsKeys.TMDB_API_KEY_REVISION,
   SettingsKeys.DOWNLOAD_LOCATION,

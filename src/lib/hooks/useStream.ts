@@ -793,6 +793,7 @@ export const useStream = ({
   // Releases nobody shares are hidden once the DHT has been asked. The one
   // playing and the ones Resume would pick stay, whatever the probe says.
   const selectedLink = selectedStream?.link;
+  const isPlayingLocal = isLocalPath(selectedStream?.link);
   const keepReleases = useMemo(() => new Set([
     selectedLink,
     // A refreshed list may carry the playing torrent under another link.
@@ -802,7 +803,7 @@ export const useStream = ({
   ].filter((value): value is string => Boolean(value))),
   [selectedLink, serverKey, seriesKey]);
   const swarm = useSwarmHealth(listedStreams, {
-    enabled: choosesSource && !routeParams?.localContent,
+    enabled: choosesSource && !routeParams?.localContent && !isPlayingLocal,
     keep: keepReleases,
   });
   const streamData = swarm.visible;
@@ -855,8 +856,6 @@ export const useStream = ({
         : findSameServer(streamData, current) || streamData[0];
     });
   }, [streamData, localFailed, initialStreamLink, error, choosesSource, isFetching, routeParams?.playbackMode, serverKey, seriesKey]);
-
-  const isPlayingLocal = isLocalPath(selectedStream?.link);
 
   // Keep fetched subtitles available for selection during local playback too.
   useEffect(() => {

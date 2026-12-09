@@ -3,9 +3,11 @@ package com.vega
 import android.util.Log
 import fi.iki.elonen.NanoHTTPD
 import org.libtorrent4j.TorrentHandle
+import org.libtorrent4j.TorrentStatus
 import org.libtorrent4j.Sha1Hash
 import org.libtorrent4j.Priority
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
 
@@ -27,9 +29,10 @@ class TorrentStreamServer : NanoHTTPD("127.0.0.1", 0) {
         private const val MIN_LIMITED_READAHEAD_BYTES = 4L * 1024L * 1024L
         // Only the next few pieces get deadlines. libtorrent treats deadline pieces as
         // time-critical and, once a deadline passes, requests their blocks from several
-        // peers at once. Deadlines 250 ms apart for a whole minute of read-ahead were
-        // always missed, so bandwidth went to duplicate blocks.
-        private const val CRITICAL_BYTES = 12L * 1024L * 1024L
+        // peers at once. Scale the critical window with bitrate (15 s, clamped to 24-64 MB).
+        private const val MIN_CRITICAL_BYTES = 24L * 1024L * 1024L
+        private const val MAX_CRITICAL_BYTES = 64L * 1024L * 1024L
+        private const val CRITICAL_SECONDS = 15.0
         // Until the player reports the duration, assume a two-hour film.
         private const val ASSUMED_DURATION_SECONDS = 7200.0
         private const val MIN_BYTES_PER_SECOND = 256.0 * 1024.0
@@ -40,11 +43,14 @@ class TorrentStreamServer : NanoHTTPD("127.0.0.1", 0) {
     var sessionManager: org.libtorrent4j.SessionManager? = null
 
     private data class TorrentEntry(val saveDir: File)
+    private data class PrefetchWindow(val startPiece: Int, val endPiece: Int)
     private val torrents = mutableMapOf<String, TorrentEntry>()
     // Torrents that download only the buffer ahead of playback, not the whole file.
     private val limitedTorrents = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     // Video duration reported by the player, used to size the buffer by time.
     private val durations = java.util.concurrent.ConcurrentHashMap<String, Double>()
+    // Tracks the previous read-ahead window per torrent so seeks can clear stale deadlines.
+    private val lastPrefetchWindows = java.util.concurrent.ConcurrentHashMap<String, PrefetchWindow>()
 
     fun registerTorrent(infoHash: String, saveDir: File) {
         torrents[infoHash] = TorrentEntry(saveDir)
@@ -55,6 +61,7 @@ class TorrentStreamServer : NanoHTTPD("127.0.0.1", 0) {
         torrents.remove(infoHash)
         limitedTorrents.remove(infoHash)
         durations.remove(infoHash)
+        lastPrefetchWindows.remove(infoHash)
     }
 
     fun setFullDownload(infoHash: String, fullDownload: Boolean) {
@@ -111,24 +118,67 @@ class TorrentStreamServer : NanoHTTPD("127.0.0.1", 0) {
         return false
     }
 
+    private fun isFileComplete(
+        th: TorrentHandle,
+        fileIndex: Int,
+        fileSize: Long,
+        status: TorrentStatus? = null
+    ): Boolean {
+        return try {
+            val st = status ?: th.status()
+            if (st.isFinished || st.isSeeding) return true
+            if (fileSize <= 0L) return true
+            val progress = th.fileProgress()
+            fileIndex in progress.indices && progress[fileIndex] >= fileSize
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     // Requests the pieces just ahead of the reader first so playback keeps going
     // while the rest of the file downloads at normal priority. The nearest pieces are
     // due when playback reaches them at the video's bitrate; the rest of the
     // read-ahead only gets top priority.
-    private fun prefetchNextPieces(infoHash: String, currentPiece: Int, fileSize: Long) {
+    private fun prefetchNextPieces(infoHash: String, currentPiece: Int, fileOffset: Long, fileSize: Long) {
         try {
             val th = freshHandle(infoHash) ?: return
             val ti = th.torrentFile() ?: return
             val numPieces = ti.numPieces()
+            if (numPieces <= 0) return
             val pieceLength = ti.pieceLength().toLong()
+            if (pieceLength <= 0L) return
+            val fileEndPiece = if (fileSize > 0L) {
+                minOf(numPieces - 1, ((fileOffset + fileSize - 1L) / pieceLength).toInt())
+            } else {
+                numPieces - 1
+            }
             val readahead = readaheadBytes(infoHash, fileSize)
             val count = ((readahead + pieceLength - 1) / pieceLength).toInt()
+            val newEnd = minOf(fileEndPiece, currentPiece + count)
+            val limited = infoHash in limitedTorrents
+
+            val prevWindow = lastPrefetchWindows.put(infoHash, PrefetchWindow(currentPiece, newEnd))
+            if (prevWindow != null && prevWindow.startPiece != currentPiece) {
+                val staleStart = prevWindow.startPiece.coerceIn(0, numPieces - 1)
+                val staleEnd = prevWindow.endPiece.coerceIn(0, numPieces - 1)
+                for (piece in staleStart..staleEnd) {
+                    if (piece in currentPiece..newEnd) continue
+                    if (th.havePiece(piece)) continue
+                    th.resetPieceDeadline(piece)
+                    th.piecePriority(piece, if (limited) Priority.IGNORE else Priority.DEFAULT)
+                }
+            }
+
             val duration = durations[infoHash]?.takeIf { it > 0 } ?: ASSUMED_DURATION_SECONDS
             val bytesPerSecond = maxOf(fileSize / duration, MIN_BYTES_PER_SECOND)
-            val criticalBytes = maxOf(CRITICAL_BYTES, pieceLength * 2)
+            val bitrateCriticalBytes = maxOf(
+                MIN_CRITICAL_BYTES,
+                (bytesPerSecond * CRITICAL_SECONDS).toLong()
+            ).coerceAtMost(MAX_CRITICAL_BYTES)
+            val criticalBytes = maxOf(bitrateCriticalBytes, pieceLength * 2)
             for (i in 1..count) {
                 val next = currentPiece + i
-                if (next >= numPieces) break
+                if (next > fileEndPiece) break
                 if (th.havePiece(next)) continue
                 th.piecePriority(next, Priority.TOP_PRIORITY)
                 val ahead = i * pieceLength
@@ -207,9 +257,11 @@ class TorrentStreamServer : NanoHTTPD("127.0.0.1", 0) {
         val contentLength = end - start + 1
         val startPiece = ((fileOffset + start) / pieceLength).toInt()
 
-        VegaLog.d(TAG, "Serving $infoHash file=$fileIndex range=$start-$end (piece $startPiece, pieceLen=$pieceLength)")
+        val fileComplete = isFileComplete(th, fileIndex, fileSize, status)
 
-        if (!waitForPieceAvailable(infoHash, startPiece, INITIAL_PIECE_WAIT_MAX)) {
+        VegaLog.d(TAG, "Serving $infoHash file=$fileIndex range=$start-$end (piece $startPiece, pieceLen=$pieceLength, complete=$fileComplete)")
+
+        if (!fileComplete && !waitForPieceAvailable(infoHash, startPiece, INITIAL_PIECE_WAIT_MAX)) {
             VegaLog.e(TAG, "Timeout waiting for initial piece $startPiece")
             return newFixedLengthResponse(Response.Status.SERVICE_UNAVAILABLE, MIME_PLAINTEXT, "Piece not available yet")
         }
@@ -237,9 +289,25 @@ class TorrentStreamServer : NanoHTTPD("127.0.0.1", 0) {
             return newFixedLengthResponse(Response.Status.INTERNAL_ERROR, MIME_PLAINTEXT, "Seek error")
         }
 
-        prefetchNextPieces(infoHash, startPiece, fileSize)
+        val initialPrefetchedPiece = if (fileComplete) {
+            -1
+        } else {
+            prefetchNextPieces(infoHash, startPiece, fileOffset, fileSize)
+            startPiece
+        }
 
-        val inputStream = TorrentInputStream(raf, infoHash, fileOffset, fileSize, pieceLength, start, contentLength)
+        val inputStream = TorrentInputStream(
+            raf = raf,
+            infoHash = infoHash,
+            fileIndex = fileIndex,
+            fileOffset = fileOffset,
+            fileSize = fileSize,
+            pieceLength = pieceLength,
+            startPos = start,
+            totalLength = contentLength,
+            initiallyComplete = fileComplete,
+            initialPrefetchedPiece = initialPrefetchedPiece
+        )
 
         val response = newFixedLengthResponse(
             if (requestedRange != null) Response.Status.PARTIAL_CONTENT else Response.Status.OK,
@@ -291,37 +359,65 @@ class TorrentStreamServer : NanoHTTPD("127.0.0.1", 0) {
     private inner class TorrentInputStream(
         private val raf: RandomAccessFile,
         private val infoHash: String,
+        private val fileIndex: Int,
         private val fileOffset: Long,
         private val fileSize: Long,
         private val pieceLength: Long,
         startPos: Long,
-        totalLength: Long
+        totalLength: Long,
+        initiallyComplete: Boolean,
+        initialPrefetchedPiece: Int
     ) : InputStream() {
 
         private var remaining = totalLength
         private var currentPos = startPos
+        private var isComplete = initiallyComplete
+        // Piece readiness is checked only when crossing into a new piece, not on every 16 KB read.
+        private var lastVerifiedPiece = -1
         // Read-ahead is refreshed once per piece, not on every small read.
-        private var prefetchedPiece = -1
+        private var prefetchedPiece = initialPrefetchedPiece
 
-        @Throws(java.io.IOException::class)
-        private fun ensurePieceReady() {
-            val absoluteOffset = fileOffset + currentPos
-            val pieceIndex = (absoluteOffset / pieceLength).toInt()
+        @Throws(IOException::class)
+        private fun ensurePieceReady(pieceIndex: Int) {
+            if (isComplete || pieceIndex == lastVerifiedPiece) return
+
+            val th = freshHandle(infoHash)
+            if (th != null && isFileComplete(th, fileIndex, fileSize)) {
+                isComplete = true
+                lastVerifiedPiece = pieceIndex
+                return
+            }
 
             if (!waitForPieceAvailable(infoHash, pieceIndex, PIECE_WAIT_MAX_ITERATIONS)) {
-                throw java.io.IOException("Timeout waiting for piece $pieceIndex (pos=$currentPos)")
+                throw IOException("Timeout waiting for piece $pieceIndex (pos=$currentPos)")
             }
+
+            lastVerifiedPiece = pieceIndex
 
             if (pieceIndex != prefetchedPiece) {
                 prefetchedPiece = pieceIndex
-                prefetchNextPieces(infoHash, pieceIndex, fileSize)
+                prefetchNextPieces(infoHash, pieceIndex, fileOffset, fileSize)
             }
         }
 
+        @Throws(IOException::class)
         override fun read(): Int {
             if (remaining <= 0) return -1
-            ensurePieceReady()
-            val r = try { raf.read() } catch (e: Exception) { -1 }
+            if (!isComplete) {
+                val pieceIndex = ((fileOffset + currentPos) / pieceLength).toInt()
+                if (pieceIndex != lastVerifiedPiece) {
+                    ensurePieceReady(pieceIndex)
+                }
+            }
+            val r = try {
+                raf.read()
+            } catch (e: IOException) {
+                VegaLog.e(TAG, "RAF read error at pos=$currentPos: ${e.message}")
+                throw e
+            } catch (e: Exception) {
+                VegaLog.e(TAG, "RAF read error at pos=$currentPos: ${e.message}")
+                throw IOException("RAF read error at pos=$currentPos", e)
+            }
             if (r != -1) {
                 remaining--
                 currentPos++
@@ -329,20 +425,36 @@ class TorrentStreamServer : NanoHTTPD("127.0.0.1", 0) {
             return r
         }
 
+        @Throws(IOException::class)
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             if (remaining <= 0) return -1
-            ensurePieceReady()
-
-            val absoluteOffset = fileOffset + currentPos
-            val currentPieceStart = (absoluteOffset / pieceLength) * pieceLength
-            val bytesLeftInPiece = pieceLength - (absoluteOffset - currentPieceStart)
-
-            val toRead = minOf(len.toLong(), remaining, bytesLeftInPiece).toInt()
+            val toRead = minOf(len.toLong(), remaining).toInt()
             if (toRead <= 0) return 0
 
-            val r = try { raf.read(b, off, toRead) } catch (e: Exception) {
+            if (!isComplete) {
+                val firstPiece = ((fileOffset + currentPos) / pieceLength).toInt()
+                val lastPiece = ((fileOffset + currentPos + toRead - 1L) / pieceLength).toInt()
+                if (firstPiece != lastVerifiedPiece) {
+                    ensurePieceReady(firstPiece)
+                }
+                if (!isComplete && lastPiece != firstPiece) {
+                    for (pieceIndex in (firstPiece + 1)..lastPiece) {
+                        if (isComplete) break
+                        if (pieceIndex != lastVerifiedPiece) {
+                            ensurePieceReady(pieceIndex)
+                        }
+                    }
+                }
+            }
+
+            val r = try {
+                raf.read(b, off, toRead)
+            } catch (e: IOException) {
                 VegaLog.e(TAG, "RAF read error at pos=$currentPos: ${e.message}")
-                -1
+                throw e
+            } catch (e: Exception) {
+                VegaLog.e(TAG, "RAF read error at pos=$currentPos: ${e.message}")
+                throw IOException("RAF read error at pos=$currentPos", e)
             }
             if (r > 0) {
                 remaining -= r

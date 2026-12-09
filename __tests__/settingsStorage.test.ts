@@ -46,7 +46,6 @@ describe('settings defaults', () => {
     expect(settingsStorage.showHamburgerMenu()).toBe(true);
     expect(settingsStorage.isSwipeGestureEnabled()).toBe(true);
     expect(settingsStorage.isTelemetryOptIn()).toBe(true);
-    expect(settingsStorage.isDohEnabled()).toBe(true);
     expect(settingsStorage.showTabBarLabels()).toBe(true);
     expect(settingsStorage.isGlassTabBarEnabled()).toBe(true);
     expect(settingsStorage.hideGlassTabBarInSubpages()).toBe(true);
@@ -62,6 +61,11 @@ describe('settings defaults', () => {
     expect(settingsStorage.hideSeekButtons()).toBe(false);
     expect(settingsStorage.isEnable2xGestureEnabled()).toBe(false);
     expect(settingsStorage.isSkipInAppWebview()).toBe(false);
+    expect(settingsStorage.isDohEnabled()).toBe(false);
+    expect(settingsStorage.isByeDpiEnabled()).toBe(false);
+    expect(settingsStorage.isWarpEnabled()).toBe(false);
+    expect(settingsStorage.isWebViewProxyEnabled()).toBe(false);
+    expect(settingsStorage.isExternalPlayerProxyEnabled()).toBe(false);
   });
 
   it('persists provider auto-updates independently from app update preferences', () => {

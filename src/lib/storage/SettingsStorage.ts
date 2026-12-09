@@ -902,7 +902,7 @@ export class SettingsStorage {
   }
   // DNS over HTTPS
   isDohEnabled(): boolean {
-    return mainStorage.getBool(SettingsKeys.DOH_ENABLED, true);
+    return mainStorage.getBool(SettingsKeys.DOH_ENABLED, false);
   }
 
   setDohEnabled(enabled: boolean): void {
@@ -926,7 +926,7 @@ export class SettingsStorage {
   }
 
   isWebViewProxyEnabled(): boolean {
-    return mainStorage.getBool(SettingsKeys.WEBVIEW_PROXY_ENABLED, true);
+    return mainStorage.getBool(SettingsKeys.WEBVIEW_PROXY_ENABLED, false);
   }
 
   setWebViewProxyEnabled(enabled: boolean): void {
@@ -934,7 +934,7 @@ export class SettingsStorage {
   }
 
   isExternalPlayerProxyEnabled(): boolean {
-    return mainStorage.getBool(SettingsKeys.EXTERNAL_PLAYER_PROXY_ENABLED, true);
+    return mainStorage.getBool(SettingsKeys.EXTERNAL_PLAYER_PROXY_ENABLED, false);
   }
 
   setExternalPlayerProxyEnabled(enabled: boolean): void {
@@ -952,7 +952,7 @@ export class SettingsStorage {
 
   // ByeDPI Anti-DPI
   isByeDpiEnabled(): boolean {
-    return mainStorage.getBool(SettingsKeys.BYEDPI_ENABLED, true);
+    return mainStorage.getBool(SettingsKeys.BYEDPI_ENABLED, false);
   }
 
   setByeDpiEnabled(enabled: boolean): void {
